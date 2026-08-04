@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Remix self test</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="about.html"><span class="brand-mark"></span><span class="brand-name">Remix</span></a>
+  <nav class="nav" id="nav">
+    <button class="nav-btn" data-view="studio">Studio</button>
+    <button class="nav-btn" data-view="songs">Songs</button>
+    <button class="nav-btn" data-view="tasks">Tasks</button>
+    <button class="nav-btn" data-view="releases">Releases</button>
+    <button class="nav-btn" data-view="money">Money</button>
+  </nav>
+  <button class="icon-toggle" data-view="settings">S</button>
+  <button class="icon-toggle" id="privacyToggle" aria-pressed="false"></button>
+  <button class="icon-toggle" id="themeToggle">T</button>
+</header>
+
+<main id="view" class="view"></main>
+<div id="modal" class="modal-backdrop" hidden></div>
+<div id="toast" class="toast" hidden></div>
+
+<pre id="results">running…</pre>
+
+<script>
+  window.__errs = [];
+  window.addEventListener('error', function (e) { window.__errs.push(String(e.message)); });
+</script>
+<script src="app.js"></script>
+<script>
+(function () {
+  var out = [];
+  var fails = 0;
+
+  function ok(name, cond, detail) {
+    if (cond) out.push('PASS  ' + name);
+    else { fails++; out.push('FAIL  ' + name + (detail ? '  -> ' + detail : '')); }
+  }
+
+  function t(name, fn) {
+    try { fn(); } catch (e) { fails++; out.push('THROW ' + name + '  -> ' + (e && e.message)); }
+  }
+
+  var view = document.getElementById('view');
+  var q = function (s) { return document.querySelector(s); };
+  var qa = function (s) { return document.querySelectorAll(s); };
+  var click = function (s) { var el = q(s); if (!el) throw new Error('no element ' + s); el.click(); };
+  var nav = function (v) { click('[data-view="' + v + '"]'); };
+  var text = function () { return view.textContent; };
+
+  try { localStorage.clear(); } catch (e) {}
+
+  // ---- first run ----
+  t('first run', function () {
+    ok('first-run card shows', text().indexOf('Nothing in here but you') >= 0);
+  });
+
+  // ---- demo data ----
+  t('load demo', function () {
+    click('[data-act="enter-demo"]');
+    ok('demo banner shows', text().indexOf('Sample catalog') >= 0);
+    ok('artist name in header', text().indexOf('Nell Varga') >= 0);
+    ok('pipeline rendered', qa('.stage').length === 7, qa('.stage').length + ' stages');
+    ok('up next has tasks', text().indexOf('Up next') >= 0);
+  });
+
+  // ---- every view renders ----
+  ['studio', 'songs', 'tasks', 'releases', 'money', 'settings'].forEach(function (v) {
+    t('view ' + v, function () {
+      nav(v);
+      ok('view ' + v + ' renders', view.innerHTML.length > 300, view.innerHTML.length + ' chars');
+      ok('view ' + v + ' marked current', q('[data-view="' + v + '"]').getAttribute('aria-current') === 'page');
+    });
+  });
+
+  // ---- songs ----
+  t('songs list', function () {
+    nav('songs');
+    ok('six demo songs', qa('.song').length === 6, qa('.song').length + ' rows');
+    ok('status pill present', qa('.status').length > 0);
+  });
+
+  t('add a song', function () {
+    nav('songs');
+    q('#new-song').value = 'Test Track One';
+    click('[data-act="add-song"]');
+    ok('song added', text().indexOf('Test Track One') >= 0);
+    ok('seven songs now', qa('.song').length === 7, qa('.song').length + ' rows');
+  });
+
+  t('expand a song', function () {
+    nav('songs');
+    var head = q('.song-head');
+    head.click();
+    ok('detail opened', qa('.song-body').length === 1);
+    ok('detail has stage select', !!q('.song-body select[data-field="status"]'));
+    ok('detail has lyrics box', !!q('.song-body textarea[data-field="lyrics"]'));
+  });
+
+  t('edit a song field', function () {
+    nav('songs');
+    /* the previous test left the first song expanded — clicking again closes it */
+    if (!q('.song-body')) q('.song-head').click();
+    var bpm = q('.song-body input[data-field="bpm"]');
+    var id = bpm.getAttribute('data-id');
+    bpm.value = '137';
+    bpm.dispatchEvent(new Event('change', { bubbles: true }));
+    var again = q('[data-field="bpm"][data-id="' + id + '"]');
+    ok('bpm persisted', again && again.value === '137', again ? again.value : 'gone');
+  });
+
+  t('filter by stage', function () {
+    nav('songs');
+    click('[data-act="filter-stage"][data-id="mixing"]');
+    ok('filtered to mixing', qa('.song').length === 1, qa('.song').length + ' rows');
+    click('[data-act="filter-stage"][data-id="all"]');
+    ok('unfiltered', qa('.song').length === 7, qa('.song').length + ' rows');
+  });
+
+  t('search songs', function () {
+    nav('songs');
+    var s = q('#song-q');
+    s.value = 'blue';
+    s.dispatchEvent(new Event('input', { bubbles: true }));
+    ok('search narrows', qa('.song').length === 1, qa('.song').length + ' rows');
+    var s2 = q('#song-q');
+    s2.value = '';
+    s2.dispatchEvent(new Event('input', { bubbles: true }));
+    ok('search clears', qa('.song').length === 7, qa('.song').length + ' rows');
+  });
+
+  // ---- tasks ----
+  t('task groups', function () {
+    nav('tasks');
+    ok('has Late group', text().indexOf('Late') >= 0);
+    ok('has task rows', qa('.task').length > 0, qa('.task').length + ' tasks');
+  });
+
+  t('add a task', function () {
+    nav('tasks');
+    q('#new-task').value = 'Test task';
+    q('#new-task-due').value = '2026-08-10';
+    click('[data-act="add-task"]');
+    ok('task added', text().indexOf('Test task') >= 0);
+  });
+
+  t('complete a task', function () {
+    nav('tasks');
+    var before = qa('.task').length;
+    q('[data-act="toggle-task"]').click();
+    ok('open list shrank', qa('.task').length === before - 1, qa('.task').length + ' vs ' + before);
+    click('[data-act="filter-tasks"][data-id="done"]');
+    ok('done filter has rows', qa('.task').length > 0);
+    click('[data-act="filter-tasks"][data-id="open"]');
+  });
+
+  t('delete a task and undo', function () {
+    nav('tasks');
+    var before = qa('.task').length;
+    q('[data-act="del-task"]').click();
+    ok('undo banner appears', text().indexOf('Undo') >= 0);
+    click('[data-act="undo"]');
+    ok('task restored', qa('.task').length === before, qa('.task').length + ' vs ' + before);
+  });
+
+  // ---- releases ----
+  t('releases', function () {
+    nav('releases');
+    ok('two demo releases', qa('.song').length === 2, qa('.song').length + ' rows');
+    q('.song-head').click();
+    ok('release detail opens', qa('.song-body').length === 1);
+    ok('budget meter drawn', !!q('.meter-fill'));
+  });
+
+  t('add a release', function () {
+    nav('releases');
+    q('#new-release').value = 'Test EP';
+    q('#p-budget').value = '2500';
+    click('[data-act="add-release"]');
+    ok('release added', text().indexOf('Test EP') >= 0);
+  });
+
+  // ---- money ----
+  t('money view', function () {
+    nav('money');
+    ok('donut drawn', !!q('.donut-wrap svg'));
+    ok('by-release table', text().indexOf('By release') >= 0);
+    ok('ledger rows', qa('[data-act="del-entry"]').length === 12,
+       qa('[data-act="del-entry"]').length + ' entries');
+  });
+
+  /* Ledger cells are <input value="…">, and an input's value is not part of
+     textContent — these have to be read off the elements themselves. */
+  var inputValues = function (sel) {
+    return [].map.call(qa(sel), function (el) { return el.value; }).join('|');
+  };
+
+  t('add an expense', function () {
+    nav('money');
+    q('#e-payee').value = 'Test Studio';
+    q('#e-amount').value = '250';
+    click('[data-act="add-expense"]');
+    ok('expense logged', inputValues('input[data-kind="exp"][data-field="payee"]').indexOf('Test Studio') >= 0);
+    ok('ledger grew', qa('[data-act="del-entry"]').length === 13,
+       qa('[data-act="del-entry"]').length + ' entries');
+    ok('entry form cleared', q('#e-payee').value === '' && q('#e-amount').value === '');
+  });
+
+  t('add income', function () {
+    nav('money');
+    q('#i-source').value = 'Test Payout';
+    q('#i-amount').value = '400';
+    click('[data-act="add-income"]');
+    ok('income logged', inputValues('input[data-kind="inc"][data-field="source"]').indexOf('Test Payout') >= 0);
+    ok('ledger grew again', qa('[data-act="del-entry"]').length === 14,
+       qa('[data-act="del-entry"]').length + ' entries');
+  });
+
+  t('edit a ledger amount', function () {
+    nav('money');
+    var amt = q('input[data-field="amount"]');
+    var id = amt.getAttribute('data-id');
+    amt.value = '999';
+    amt.dispatchEvent(new Event('change', { bubbles: true }));
+    var again = q('input[data-field="amount"][data-id="' + id + '"]');
+    ok('amount persisted', again && again.value === '999', again ? again.value : 'gone');
+  });
+
+  /* The by-release table and the Net tile are two renderings of the same
+     number. They disagreed once, because unassigned spend got a row and
+     unassigned income did not. */
+  t('table footer reconciles with tiles', function () {
+    nav('money');
+    var tiles = qa('.tile');
+    var netTile = null;
+    [].forEach.call(tiles, function (el) {
+      if (el.textContent.indexOf('Net') === 0) netTile = el.querySelector('.tile-value').textContent.trim();
+    });
+    var foot = q('tfoot tr');
+    var cells = foot.querySelectorAll('td');
+    var footNet = cells[cells.length - 1].textContent.trim();
+    ok('net tile matches table total', netTile === footNet, 'tile ' + netTile + ' vs table ' + footNet);
+
+    var spentTile = null;
+    [].forEach.call(tiles, function (el) {
+      if (el.textContent.indexOf('Spent') === 0) spentTile = el.querySelector('.tile-value').textContent.trim();
+    });
+    ok('spent tile matches table total', spentTile === cells[2].textContent.trim(),
+       'tile ' + spentTile + ' vs table ' + cells[2].textContent.trim());
+    var earnedTile = null;
+    [].forEach.call(tiles, function (el) {
+      if (el.textContent.indexOf('Earned') === 0) earnedTile = el.querySelector('.tile-value').textContent.trim();
+    });
+    ok('earned tile matches table total', earnedTile === cells[4].textContent.trim(),
+       'tile ' + earnedTile + ' vs table ' + cells[4].textContent.trim());
+  });
+
+  /* Entry-row dropdowns must not each claim a whole line. */
+  t('entry rows lay out inline', function () {
+    nav('money');
+    var sel = q('#e-cat');
+    ok('category select is not full width', sel.getBoundingClientRect().width < 300,
+       Math.round(sel.getBoundingClientRect().width) + 'px');
+    var payee = q('#e-payee');
+    ok('select shares a line with the date',
+       Math.abs(sel.getBoundingClientRect().top - q('#e-date').getBoundingClientRect().top) < 4,
+       'date top ' + Math.round(q('#e-date').getBoundingClientRect().top) +
+       ', select top ' + Math.round(sel.getBoundingClientRect().top));
+    ok('payee row is above the date row', payee.getBoundingClientRect().top < q('#e-date').getBoundingClientRect().top);
+  });
+
+  /* Horizontal scroll on a phone is always a bug. Headless Edge will not open
+     a window narrower than about 477px, so the body is pinned to a real phone
+     width instead and the content measured against that. The media query still
+     fires off the viewport, which is under 600 either way. */
+  t('no horizontal overflow', function () {
+    var PHONE = 390;
+    document.body.style.width = PHONE + 'px';
+    document.body.style.overflowX = 'visible';
+    var worst = [];
+
+    ['studio', 'songs', 'tasks', 'releases', 'money', 'settings'].forEach(function (v) {
+      nav(v);
+      var sw = document.body.scrollWidth;
+      if (sw > PHONE + 1) {
+        var offenders = [];
+        [].forEach.call(qa('body *'), function (el) {
+          var r = el.getBoundingClientRect();
+          if (r.right > PHONE + 1) {
+            offenders.push(el.tagName.toLowerCase() +
+              (el.className ? '.' + String(el.className).split(' ')[0] : '') +
+              (el.id ? '#' + el.id : '') + '@' + Math.round(r.left) + '-' + Math.round(r.right));
+          }
+        });
+        worst.push(v + ' w=' + sw + ' [' + offenders.slice(0, 6).join(', ') + ']');
+      }
+    });
+
+    document.body.style.width = '';
+    document.body.style.overflowX = '';
+    ok('no view scrolls sideways at 390px', worst.length === 0, worst.join(' ;; '));
+  });
+
+  // ---- privacy ----
+  t('privacy mode', function () {
+    nav('money');
+    var before = text().indexOf('•') >= 0;
+    q('#privacyToggle').click();
+    ok('amounts masked', text().indexOf('••••') >= 0 && !before);
+    q('#privacyToggle').click();
+    ok('amounts back', text().indexOf('••••') < 0);
+  });
+
+  // ---- settings / vault ----
+  t('settings vault card', function () {
+    nav('settings');
+    ok('vault card present', text().indexOf('Your music folder') >= 0);
+    ok('secure-context path taken', text().indexOf('Choose folder') >= 0,
+       'copy was: ' + (text().indexOf('localhost') >= 0 ? 'insecure warning' : 'unsupported warning'));
+    ok('privacy claims present', text().indexOf('No network calls') >= 0);
+  });
+
+  // ---- persistence ----
+  t('persistence', function () {
+    var raw = localStorage.getItem('remix.v1');
+    ok('state saved to localStorage', !!raw && raw.length > 500, raw ? raw.length + ' bytes' : 'nothing');
+    var parsed = JSON.parse(raw);
+    ok('songs persisted', parsed.songs.length === 7, parsed.songs.length + ' songs');
+    ok('expenses persisted', parsed.expenses.length === 9, parsed.expenses.length + ' expenses');
+  });
+
+  // ---- leaving the demo restores the real catalog ----
+  t('exit demo', function () {
+    nav('studio');
+    click('[data-act="exit-demo"]');
+    ok('back to empty catalog', text().indexOf('Nothing in here but you') >= 0);
+    ok('demo banner gone', text().indexOf('Sample catalog') < 0);
+  });
+
+  ok('no uncaught errors', window.__errs.length === 0, window.__errs.join(' | '));
+
+  out.unshift(fails === 0 ? '=== ALL PASS ===' : '=== ' + fails + ' FAILED ===');
+  document.getElementById('results').textContent = out.join('\n');
+})();
+</script>
+</body>
+</html>

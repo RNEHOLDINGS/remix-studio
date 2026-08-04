@@ -1,0 +1,802 @@
+/* ---------------------------------------------------------------
+   Remix — an RNE Holdings product
+
+   Same design system as Cense: identical tokens, identical controls,
+   so the two apps feel like siblings rather than cousins. The one
+   deliberate difference is the brand gradient — Cense runs cool
+   (blue → aqua), Remix runs warm (violet → red) — so a glance at the
+   taskbar tells you which one you are in. Both are drawn from the
+   validated categorical palette, and brand chrome still adds no new
+   hue, so a brand color can never be mistaken for a data series.
+   --------------------------------------------------------------- */
+
+:root {
+  color-scheme: light;
+
+  --surface-1: #fcfcfb;   /* card + chart surface (what the palette validated against) */
+  --plane:     #f7f4ee;   /* warm page behind the cards */
+  --ink:       #0b0b0b;
+  --ink-2:     #52514e;
+  --ink-muted: #898781;
+  --grid:      #e1e0d9;
+  --axis:      #c3c2b7;
+  --border:    rgba(11, 11, 11, 0.10);
+  --wash:      rgba(11, 11, 11, 0.04);
+
+  --series-1: #2a78d6; /* blue   */
+  --series-2: #1baf7a; /* aqua   */
+  --series-3: #eda100; /* yellow */
+  --series-4: #008300; /* green  */
+  --series-5: #4a3aa7; /* violet */
+  --series-6: #e34948; /* red    */
+
+  --good:     #0ca30c;
+  --good-ink: #006300;
+  --warning:  #fab219;
+  --critical: #d03b3b;
+
+  --radius: 14px;
+  --font: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --surface-1: #1a1a19;
+    --plane:     #0d0d0d;
+    --ink:       #ffffff;
+    --ink-2:     #c3c2b7;
+    --ink-muted: #898781;
+    --grid:      #2c2c2a;
+    --axis:      #383835;
+    --border:    rgba(255, 255, 255, 0.10);
+    --wash:      rgba(255, 255, 255, 0.05);
+
+    --series-1: #3987e5;
+    --series-2: #199e70;
+    --series-3: #c98500;
+    --series-4: #008300;
+    --series-5: #9085e9;
+    --series-6: #e66767;
+
+    --good-ink: #0ca30c;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-1: #1a1a19;
+  --plane:     #0d0d0d;
+  --ink:       #ffffff;
+  --ink-2:     #c3c2b7;
+  --ink-muted: #898781;
+  --grid:      #2c2c2a;
+  --axis:      #383835;
+  --border:    rgba(255, 255, 255, 0.10);
+  --wash:      rgba(255, 255, 255, 0.05);
+
+  --series-1: #3987e5;
+  --series-2: #199e70;
+  --series-3: #c98500;
+  --series-4: #008300;
+  --series-5: #9085e9;
+  --series-6: #e66767;
+
+  --good-ink: #0ca30c;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--plane);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+/* ---------- brand ---------- */
+
+.brand {
+  display: flex; align-items: center; gap: 9px;
+  font-weight: 750; text-decoration: none; color: var(--ink);
+  letter-spacing: -0.03em;
+}
+.brand-mark {
+  width: 26px; height: 26px; border-radius: 9px;
+  background: linear-gradient(140deg, var(--series-5), var(--series-6));
+  color: #fff;
+  display: grid; place-items: center;
+  transform: rotate(-6deg);
+  box-shadow: 0 2px 7px rgba(74, 58, 167, 0.32);
+  transition: transform 0.18s ease;
+}
+.brand-name { font-size: 18px; }
+.brand:hover .brand-mark { transform: rotate(6deg); }
+
+/* ---------- top bar ---------- */
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 11px 20px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  flex-wrap: wrap;
+}
+
+.nav { display: flex; gap: 2px; flex: 1; flex-wrap: wrap; }
+
+.nav-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  padding: 6px 13px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.nav-btn:hover { background: var(--wash); color: var(--ink); }
+.nav-btn[aria-current="page"] { background: var(--ink); color: var(--surface-1); font-weight: 600; }
+
+.icon-toggle {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink-2);
+  width: 32px; height: 32px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.icon-toggle:hover { background: var(--wash); color: var(--ink); }
+.icon-toggle[aria-pressed="true"],
+.icon-toggle[aria-current="page"] {
+  background: var(--ink);
+  color: var(--surface-1);
+  border-color: var(--ink);
+}
+
+.section-title {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  margin: 30px 0 6px;
+  padding-top: 22px;
+  border-top: 1px solid var(--grid);
+}
+.section-title:first-of-type { margin-top: 6px; padding-top: 0; border-top: 0; }
+
+/* ---------- layout ---------- */
+
+.view { max-width: 1120px; margin: 0 auto; padding: 26px 20px 60px; width: 100%; flex: 1; }
+
+.view-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+h1 { font-size: 25px; margin: 0; letter-spacing: -0.03em; font-weight: 700; }
+h2 { font-size: 15px; margin: 0 0 12px; letter-spacing: -0.015em; font-weight: 650; }
+.sub { color: var(--ink-2); font-size: 14px; margin: 0 0 20px; max-width: 62ch; }
+
+.card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px;
+  margin-bottom: 16px;
+}
+
+.grid { display: grid; gap: 14px; }
+.grid-4 { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.grid-2 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+
+/* ---------- stat tiles ---------- */
+
+.tile {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 15px 17px;
+}
+.tile-label {
+  font-size: 12px;
+  color: var(--ink-2);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 700;
+}
+.tile-value { font-size: 27px; font-weight: 680; letter-spacing: -0.03em; margin-top: 5px; }
+.tile-note { font-size: 12.5px; color: var(--ink-muted); margin-top: 3px; }
+
+.swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+
+.pos { color: var(--good-ink); }
+.neg { color: var(--critical); }
+
+/* ---------- meters ---------- */
+
+.meter {
+  position: relative;
+  height: 9px;
+  background: var(--grid);
+  border-radius: 5px;
+  margin-top: 9px;
+  overflow: hidden;
+}
+.meter-fill { position: absolute; inset: 0 auto 0 0; border-radius: 5px; }
+
+/* The budget bar carries one extra idea the bucket meter does not: a target
+   line. Spend can pass the budget, so the fill is clamped to the track and
+   the overage is stated in words rather than drawn off the end. */
+.meter-over .meter-fill { background: var(--critical) !important; }
+
+/* ---------- song pipeline ---------- */
+
+/* Seven stages is a lot of tabs and no tabs at all — it is one strip that
+   answers "where is everything" before you have clicked anything. */
+.pipeline {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.stage {
+  flex: 1 1 96px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 10px 11px;
+  background: var(--plane);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+.stage:hover { border-color: var(--axis); }
+.stage[aria-pressed="true"] { border-color: var(--ink); background: var(--surface-1); }
+.stage-n { font-size: 21px; font-weight: 680; letter-spacing: -0.03em; line-height: 1.1; }
+.stage-l {
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em;
+  color: var(--ink-2); font-weight: 700; margin-top: 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.stage-bar { height: 3px; border-radius: 2px; margin-top: 8px; }
+
+/* ---------- status pills ---------- */
+
+.status {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11.5px; font-weight: 700;
+  padding: 2px 9px; border-radius: 20px;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+}
+.status::before {
+  content: ''; width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; flex: none;
+}
+.st-idea      { color: var(--ink-muted); }
+.st-demo      { color: var(--series-5); }
+.st-tracking  { color: var(--series-1); }
+.st-mixing    { color: var(--series-3); }
+.st-mastering { color: var(--series-2); }
+.st-released  { color: var(--good-ink); }
+.st-shelved   { color: var(--ink-muted); opacity: 0.7; }
+
+/* ---------- songs ---------- */
+
+.song {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-1);
+  margin-bottom: 9px;
+  overflow: hidden;
+}
+.song-head {
+  display: flex; align-items: center; gap: 11px;
+  padding: 11px 13px;
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  color: inherit;
+}
+.song-head:hover { background: var(--wash); }
+.song-title { font-weight: 650; letter-spacing: -0.01em; }
+.song-meta {
+  font-size: 12.5px; color: var(--ink-muted);
+  display: flex; gap: 9px; flex-wrap: wrap; align-items: center;
+}
+.song-grow { flex: 1; min-width: 0; }
+.caret { color: var(--ink-muted); font-size: 12px; flex: none; transition: transform 0.15s ease; }
+.song.open .caret { transform: rotate(90deg); }
+.song-body { padding: 4px 13px 15px; border-top: 1px solid var(--grid); }
+
+.subhead {
+  font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em;
+  color: var(--ink-muted); font-weight: 700;
+  margin: 16px 0 7px;
+}
+
+/* ---------- files ---------- */
+
+.file {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--grid);
+  font-size: 13.5px;
+}
+.file:last-child { border-bottom: 0; }
+.file-name { font-weight: 550; word-break: break-word; }
+.file-path { font-size: 11.5px; color: var(--ink-muted); word-break: break-all; }
+.file-size { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.kind {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 2px 7px; border-radius: 6px;
+  background: var(--wash); color: var(--ink-2);
+  white-space: nowrap; flex: none;
+}
+.kind-master { background: var(--series-4); color: #fff; }
+.kind-mix    { background: var(--series-2); color: #fff; }
+.kind-demo   { background: var(--series-5); color: #fff; }
+.kind-stem   { background: var(--series-1); color: #fff; }
+.kind-art    { background: var(--series-3); color: #111; }
+
+/* The player is created on demand — an <audio> per file would have the
+   browser opening every file in the folder just to draw a row. */
+.player { width: 100%; margin: 6px 0 2px; height: 34px; }
+
+.vault-state {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  font-size: 13.5px;
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.dot-on { background: var(--good); }
+.dot-off { background: var(--axis); }
+.dot-warn { background: var(--warning); }
+
+/* ---------- tasks ---------- */
+
+.task {
+  display: flex; align-items: flex-start; gap: 11px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--grid);
+}
+.task:last-child { border-bottom: 0; }
+.task-check {
+  appearance: none;
+  width: 18px; height: 18px;
+  border: 1.5px solid var(--axis);
+  border-radius: 6px;
+  cursor: pointer;
+  flex: none;
+  margin-top: 2px;
+  display: grid;
+  place-items: center;
+}
+.task-check:hover { border-color: var(--ink-2); }
+.task-check:checked {
+  background: var(--series-4);
+  border-color: var(--series-4);
+}
+.task-check:checked::after {
+  content: '';
+  width: 5px; height: 9px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+.task-check:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+.task-body { flex: 1; min-width: 0; }
+.task-title { word-break: break-word; }
+.task.done .task-title { text-decoration: line-through; color: var(--ink-muted); }
+.task-meta {
+  font-size: 12px; color: var(--ink-muted);
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+  margin-top: 1px;
+}
+.due-over { color: var(--critical); font-weight: 650; }
+.due-today { color: var(--series-3); font-weight: 650; }
+
+.taskgroup { margin-bottom: 18px; }
+.taskgroup:last-child { margin-bottom: 0; }
+.taskgroup h3 {
+  font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em;
+  color: var(--ink-muted); font-weight: 700;
+  margin: 0 0 2px;
+  display: flex; align-items: center; gap: 8px;
+}
+
+/* ---------- tables ---------- */
+
+.table-wrap { overflow-x: auto; }
+
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th {
+  text-align: left;
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+  font-weight: 700;
+  padding: 0 8px 8px;
+  border-bottom: 1px solid var(--grid);
+  white-space: nowrap;
+}
+td { padding: 3px 8px; border-bottom: 1px solid var(--grid); vertical-align: middle; }
+tr:last-child td { border-bottom: 0; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+tfoot td { font-weight: 680; border-top: 1px solid var(--axis); border-bottom: 0; padding-top: 10px; }
+
+/* ---------- form controls ---------- */
+
+input, select, textarea, button { font: inherit; color: inherit; }
+
+.inp {
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 5px 8px;
+  width: 100%;
+  min-width: 0;
+  color: var(--ink);
+}
+.inp:hover { border-color: var(--border); }
+.inp:focus { outline: 2px solid var(--series-1); outline-offset: -1px; border-color: transparent; }
+.inp.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+select.inp { cursor: pointer; }
+select.inp option { background: var(--surface-1); color: var(--ink); }
+
+/* Dropdowns in an entry row size to their contents. `.inp` is width:100%,
+   which inside a flex row resolves to "take the whole line" — so a row of
+   four selects came out as four stacked rows. Must stay after `.inp`: equal
+   specificity, so source order is what decides it. */
+.inp-fit { width: auto; max-width: 100%; flex: 0 1 auto; }
+
+textarea.inp { resize: vertical; min-height: 76px; line-height: 1.5; }
+
+.field { display: block; margin-bottom: 12px; }
+.field > span {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-2);
+  font-weight: 650;
+  margin-bottom: 4px;
+}
+.field .inp { border-color: var(--border); background: var(--plane); }
+.bordered { border-color: var(--border) !important; }
+
+.btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  border-radius: 9px;
+  padding: 6px 14px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--wash); }
+.btn-primary { background: var(--ink); color: var(--surface-1); border-color: var(--ink); font-weight: 600; }
+.btn-primary:hover { opacity: 0.86; background: var(--ink); }
+.btn-danger { color: var(--critical); }
+.btn-sm { padding: 3px 10px; font-size: 13px; }
+.btn-icon {
+  border: 0; background: transparent; color: var(--ink-muted);
+  cursor: pointer; padding: 4px 7px; border-radius: 7px; line-height: 1;
+}
+.btn-icon:hover { background: var(--wash); color: var(--critical); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row-end { justify-content: flex-end; }
+.spacer { flex: 1; }
+
+/* A filter strip: reads as a row of switches, not a row of buttons. */
+.chip {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink-2);
+  border-radius: 20px;
+  padding: 3px 12px;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chip:hover { background: var(--wash); color: var(--ink); }
+.chip[aria-pressed="true"] { background: var(--ink); color: var(--surface-1); border-color: var(--ink); }
+
+/* ---------- toggle switch ---------- */
+
+.switch { display: inline-flex; align-items: center; cursor: pointer; }
+.switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.switch-track {
+  width: 38px; height: 22px; border-radius: 11px;
+  background: var(--grid); position: relative;
+  transition: background 0.15s ease;
+  flex: none;
+}
+.switch-track::after {
+  content: ''; position: absolute; top: 3px; left: 3px;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: var(--surface-1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  transition: transform 0.15s ease;
+}
+.switch input:checked + .switch-track { background: var(--series-4); }
+.switch input:checked + .switch-track::after { transform: translateX(16px); }
+.switch input:focus-visible + .switch-track { outline: 2px solid var(--series-1); outline-offset: 2px; }
+
+/* ---------- donut ---------- */
+
+.donut-wrap { display: flex; gap: 22px; align-items: center; flex-wrap: wrap; }
+.donut-center-1 { font-size: 20px; font-weight: 680; letter-spacing: -0.02em; }
+.donut-center-2 { font-size: 11px; fill: var(--ink-muted); }
+.legend { display: grid; gap: 7px; flex: 1; min-width: 180px; }
+.legend-item { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--ink-2); }
+.legend-item b { color: var(--ink); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+/* ---------- notes, banners, misc ---------- */
+
+.empty {
+  text-align: center;
+  padding: 34px 16px;
+  color: var(--ink-muted);
+  font-size: 14px;
+}
+
+.note {
+  display: flex; gap: 9px;
+  font-size: 13.5px;
+  padding: 11px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--wash);
+  margin-bottom: 14px;
+  align-items: flex-start;
+}
+.note-warn { border-color: var(--warning); }
+.note b { font-weight: 650; }
+
+.banner {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  font-size: 13.5px;
+  padding: 11px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--series-4);
+  background: var(--wash);
+  margin-bottom: 14px;
+}
+.banner-demo {
+  border-color: var(--series-5);
+  background: var(--surface-1);
+}
+
+.invite { border-color: var(--series-5); }
+.invite h2 { font-size: 17px; }
+.invite .sub { margin-bottom: 14px; }
+
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 650;
+  padding: 3px 10px; border-radius: 20px;
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+}
+.pill-on { border-color: var(--series-4); color: var(--good-ink); }
+
+.hint { font-size: 12.5px; color: var(--ink-muted); }
+.blurb { font-size: 13px; color: var(--ink-muted); font-style: italic; }
+
+.mono {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12.5px;
+  background: var(--wash);
+  padding: 1px 6px;
+  border-radius: 5px;
+  word-break: break-all;
+}
+
+/* ---------- privacy mode ---------- */
+
+/* Text amounts are masked at the formatter, but these are live <input> values
+   that have to stay editable, so they get blurred instead — and clear the
+   moment you focus one, because you meant to look at that one. */
+.private input[data-field="amount"],
+.private input[data-field="budget"],
+.private #e-amount,
+.private #i-amount,
+.private #p-budget {
+  filter: blur(6px);
+  transition: filter 0.12s ease;
+}
+.private input[data-field="amount"]:focus,
+.private input[data-field="budget"]:focus,
+.private #e-amount:focus,
+.private #i-amount:focus,
+.private #p-budget:focus {
+  filter: none;
+}
+
+/* A budget bar encodes "how much is gone" — a ratio, not a figure — but a
+   full meter beside a masked number still says "you blew the budget". */
+.private .meter-fill { opacity: 0.28; }
+
+/* ---------- footer ---------- */
+
+.footer {
+  display: flex; align-items: center; justify-content: center;
+  gap: 8px; flex-wrap: wrap;
+  padding: 20px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+.footer b { color: var(--ink-2); font-weight: 650; }
+.footer-mark {
+  width: 18px; height: 18px; border-radius: 6px;
+  background: linear-gradient(140deg, var(--series-5), var(--series-6));
+  color: #fff; display: grid; place-items: center;
+}
+.footer-dot { opacity: 0.5; }
+.footer-rne { letter-spacing: 0.02em; }
+
+/* ---------- modal ---------- */
+
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 50;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px;
+}
+.modal-backdrop[hidden] { display: none; }
+.modal {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  width: 100%;
+  max-width: 720px;
+  max-height: 86vh;
+  overflow-y: auto;
+  padding: 24px;
+}
+.modal h2 { font-size: 18px; }
+
+/* ---------- toast ---------- */
+
+.toast {
+  position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%);
+  background: var(--ink); color: var(--surface-1);
+  padding: 10px 18px; border-radius: 10px; font-size: 14px; font-weight: 500;
+  z-index: 60; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.22);
+  max-width: calc(100vw - 32px);
+}
+.toast[hidden] { display: none; }
+
+/* ---------- about page ---------- */
+
+.prose { max-width: 68ch; margin: 0 auto; padding: 40px 20px 70px; }
+.prose h1 { font-size: 32px; margin-bottom: 8px; }
+.prose h2 { font-size: 19px; margin: 34px 0 8px; letter-spacing: -0.02em; }
+.prose p { color: var(--ink-2); margin: 0 0 14px; }
+.prose li { color: var(--ink-2); margin-bottom: 7px; }
+.prose ul { padding-left: 20px; }
+.prose .lede { font-size: 17px; color: var(--ink); }
+.prose a { color: var(--series-5); }
+
+@media (max-width: 600px) {
+  .topbar { padding: 10px 12px; gap: 10px; }
+  .view { padding: 18px 12px 50px; }
+  /* flex-basis, not width — the base rule sets `flex: 1` (basis 0%), which
+     would win over `width: 100%` and let the strip share a row with the brand. */
+  .nav { order: 3; flex: 0 0 100%; width: 100%; }
+  .nav-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    text-align: center;
+    padding: 6px 2px;
+    font-size: 13px;
+  }
+  h1 { font-size: 22px; }
+
+  /* Editable tables become stacked cards. Logging a receipt is the one thing
+     people do on a phone, and six columns of inputs will not fit 375px
+     however they are shaved. */
+  .stack, .stack tbody, .stack tfoot { display: block; width: 100%; }
+
+  .stack thead {
+    position: absolute;
+    width: 1px; height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .stack tr, .stack td { display: block; width: 100%; }
+
+  .stack tr {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--plane);
+    padding: 9px 11px;
+    margin-bottom: 10px;
+  }
+  .stack tr:last-child { margin-bottom: 0; }
+
+  .stack td {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: auto !important;      /* beats the desktop inline column widths */
+    min-width: 0;
+    padding: 2px 0;
+    border-bottom: 0;
+  }
+
+  .stack td[data-label]::before {
+    content: attr(data-label);
+    flex: 0 0 74px;
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-2);
+  }
+
+  .stack td .inp { border-color: var(--border); background: var(--surface-1); }
+  .stack td .inp.num { text-align: left; }
+
+  .stack td:not([data-label]) {
+    justify-content: flex-end;
+    padding: 0;
+    margin-top: 2px;
+  }
+  .stack td:empty { display: none; }
+
+  .stack tfoot tr { background: transparent; border: 0; padding: 0 11px; }
+  .stack tfoot td { font-weight: 680; }
+
+  .table-wrap { overflow-x: visible; }
+
+  /* On a phone the entry rows wrap anyway, so let the dropdowns share a line
+     two-up instead of shrinking to their placeholder text. */
+  .inp-fit { flex: 1 1 130px; }
+
+  .grid-4 { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+  .tile-value { font-size: 23px; }
+  .stage { flex-basis: 72px; padding: 8px 9px; }
+  .stage-n { font-size: 18px; }
+
+  .modal { padding: 18px; max-height: 90vh; }
+}

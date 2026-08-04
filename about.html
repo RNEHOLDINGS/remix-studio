@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>About Remix</title>
+<meta name="description" content="Remix keeps an artist's songs, files, tasks and budgets in one place, entirely on their own machine.">
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<meta name="theme-color" content="#fcfcfb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1a1a19" media="(prefers-color-scheme: dark)">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="index.html" title="Open Remix">
+    <span class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+           stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+      </svg>
+    </span>
+    <span class="brand-name">Remix</span>
+  </a>
+  <span class="spacer"></span>
+  <a class="btn btn-primary" href="index.html">Open the app</a>
+</header>
+
+<main class="prose">
+
+<h1>Remix</h1>
+<p class="lede">Every version, every dollar, every deadline — for one artist, on one machine,
+with nothing in between.</p>
+
+<h2>What it holds</h2>
+<p>Four things that normally live in four different places, and stop agreeing with each other
+by about week three:</p>
+<ul>
+  <li><b>Songs</b> — a title, a stage, a key and a tempo, who played on it, notes, and the lyrics.
+  The stage is the honest bit: <i>idea, demo, tracking, mixing, mastering, released, shelved.</i></li>
+  <li><b>Files</b> — the takes themselves, read straight out of the folder they already live in.</li>
+  <li><b>Tasks</b> — chase the feature, book the room, pay the engineer. Attached to a song or a
+  release, or floating free.</li>
+  <li><b>Money</b> — a budget per release, plus a running total across everything you have
+  ever spent and made.</li>
+</ul>
+
+<h2>Your audio never moves</h2>
+<p>Remix does not have a library you import into. You point it at the folder where your music
+already lives, and it reads that folder in place — matching files to songs by title, so
+<span class="mono">Blue Hour/blue_hour_v3_ROUGH.wav</span> shows up under <i>Blue Hour</i>
+without you filing anything.</p>
+<p>The access it asks the browser for is <b>read</b>. Not read-write — read. There is no code in
+Remix that writes, renames, moves or deletes a file, and if there were, the browser would stop it
+and ask you first. A folder with forty gigabytes of stems in it costs Remix nothing, because it
+never makes a copy.</p>
+
+<h2>Private by construction, not by promise</h2>
+<p>There is no server. No account, no sign-in, no sync, no analytics, no telemetry, no crash
+reporter. The whole application is a handful of files in a folder — you can read every line of it.</p>
+<p>Your catalog sits in this browser's own storage. Your audio sits where it already sat. Nothing
+is uploaded because there is nothing to upload it to. That is not a privacy policy; it is just
+what the app is.</p>
+<p>The one consequence worth knowing: <b>clearing this browser's site data erases the catalog.</b>
+Export a backup from Settings now and then. It is a plain JSON file — songs, tasks, releases and
+money, no audio.</p>
+
+<h2>Running it</h2>
+<p>Double-click <span class="mono">index.html</span> and it works. Songs, tasks, releases and money
+all behave normally.</p>
+<p>Linking your music folder needs one extra step, and it is the browser's rule rather than a
+choice Remix made: folder access is only handed out on a secure address, and a
+<span class="mono">file://</span> page is not one. Run <span class="mono">serve.ps1</span> from this
+folder and open <span class="mono">http://localhost:8124</span> — that <i>is</i> a secure address
+as far as the browser is concerned, and the picker appears.</p>
+<p>Folder linking is Chromium-only for now, so Chrome or Edge. Everything else works in any browser.</p>
+
+<h2>Installing it</h2>
+<p>Served over localhost, Chrome and Edge will offer to install Remix as a real app — its own
+window, its own taskbar icon, no address bar, and it opens with no connection at all. Nothing about
+where the data lives changes.</p>
+
+<h2>Keyboard</h2>
+<ul>
+  <li><b>Enter</b> in any add-field commits it, so you can log a row without reaching for the mouse.</li>
+  <li><b>Ctrl+H</b> masks every figure on screen — for when someone wanders behind you in the
+  control room. It survives a reload.</li>
+  <li><b>Esc</b> closes a dialog.</li>
+</ul>
+
+<h2>Sibling app</h2>
+<p>Remix is built on the same bones as <b>Cense</b>, the household budgeting app — same design
+system, same no-server posture, same zero-install stack. Cense is for where your money went. Remix
+is for where your music is going.</p>
+
+<p style="margin-top:34px"><a href="index.html">Open Remix &rarr;</a></p>
+
+</main>
+
+<footer class="footer">
+  <span class="footer-mark" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"
+         stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+    </svg>
+  </span>
+  <span><b>Remix</b> — every version, every dollar, every deadline.</span>
+  <span class="footer-dot">&middot;</span>
+  <span class="footer-rne">An RNE Holdings Product</span>
+</footer>
+
+</body>
+</html>

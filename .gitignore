@@ -1,0 +1,30 @@
+# Remix keeps nothing on disk that needs versioning except the app itself.
+# Your catalog lives in the browser; your audio lives in the folder you linked.
+# Neither one belongs in git, and neither one ends up here by accident.
+
+# Backups exported from Settings — these contain your real budget figures.
+remix-backup*.json
+*-backup.json
+my-*.json
+
+# Audio and project files, in case anyone ever drops one in this folder.
+*.wav
+*.aiff
+*.aif
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.logicx
+*.als
+*.flp
+*.ptx
+*.band
+
+# Windows / editor litter
+Thumbs.db
+desktop.ini
+.DS_Store
+*.swp
+.vscode/
+.idea/

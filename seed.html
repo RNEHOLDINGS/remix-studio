@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>seed</title><link rel="stylesheet" href="styles.css"></head>
+<body>
+<header class="topbar">
+  <a class="brand" href="about.html"><span class="brand-mark"></span><span class="brand-name">Remix</span></a>
+  <nav class="nav" id="nav">
+    <button class="nav-btn" data-view="studio">Studio</button>
+    <button class="nav-btn" data-view="songs">Songs</button>
+    <button class="nav-btn" data-view="tasks">Tasks</button>
+    <button class="nav-btn" data-view="releases">Releases</button>
+    <button class="nav-btn" data-view="money">Money</button>
+  </nav>
+  <button class="icon-toggle" data-view="settings">S</button>
+  <button class="icon-toggle" id="privacyToggle" aria-pressed="false"></button>
+  <button class="icon-toggle" id="themeToggle">T</button>
+</header>
+<main id="view" class="view"></main>
+<div id="modal" class="modal-backdrop" hidden></div>
+<div id="toast" class="toast" hidden></div>
+<script src="app.js"></script>
+<script>
+  /* Seeds the sample catalog into this profile's localStorage so the real
+     index.html can be screenshotted with content in it. The hash picks a tab,
+     since the shell here is identical to index.html's. */
+  var seedBtn = document.querySelector('[data-act="enter-demo"]');
+  if (seedBtn) seedBtn.click();
+  var want = location.hash.replace('#', '');
+  if (want) {
+    var btn = document.querySelector('[data-view="' + want + '"]');
+    if (btn) btn.click();
+    var open = document.querySelector('.song-head');
+    if (open && location.search.indexOf('open') >= 0) open.click();
+  }
+  document.title = 'seeded';
+</script>
+</body>
+</html>
