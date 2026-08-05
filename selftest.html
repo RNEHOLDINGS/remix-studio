@@ -30,10 +30,28 @@
 <script>
   window.__errs = [];
   window.addEventListener('error', function (e) { window.__errs.push(String(e.message)); });
+  window.addEventListener('unhandledrejection', function (e) {
+    window.__errs.push('REJECT: ' + String(e.reason && e.reason.message ? e.reason.message : e.reason));
+  });
 </script>
 <script src="app.js"></script>
 <script>
-(function () {
+(async function () {
+  /* Two-pass mode. IndexedDB transactions never settle under Chromium's
+     --virtual-time-budget: the clock fast-forwards but the database backend's
+     callbacks are never scheduled, so an await on a write hangs forever. The
+     receipt tests therefore have to run in real time, which means --dump-dom
+     (which fires at load) is too early to read them.
+     So: pass one runs the suite for real and parks the results in
+     localStorage; pass two loads ?read=1 against the same profile and prints
+     them. */
+  if (/[?&]read=1/.test(location.search)) {
+    var saved = null;
+    try { saved = localStorage.getItem('remix.selftest'); } catch (e) { saved = null; }
+    document.getElementById('results').textContent = saved || '(no results stored — pass one did not finish)';
+    return;
+  }
+
   var out = [];
   var fails = 0;
 
@@ -44,6 +62,48 @@
 
   function t(name, fn) {
     try { fn(); } catch (e) { fails++; out.push('THROW ' + name + '  -> ' + (e && e.message)); }
+  }
+
+  /* Receipt storage is genuinely async — downscale through a canvas, then a
+     write to IndexedDB — so those tests need to be awaited rather than fired
+     and hoped for. */
+  async function ta(name, fn) {
+    try { await fn(); } catch (e) { fails++; out.push('THROW ' + name + '  -> ' + (e && e.message)); }
+  }
+
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+
+  /* Headless runs with --virtual-time-budget, which fast-forwards timers but
+     NOT real work like decoding an image. A fixed sleep therefore returns
+     before the thing it was waiting on; polling yields to the event loop
+     enough times for the real callback to land. */
+  async function waitFor(cond, tries) {
+    for (var i = 0; i < (tries || 80); i++) {
+      try { if (cond()) return true; } catch (e) { /* not ready */ }
+      await sleep(25);
+    }
+    return false;
+  }
+
+  /* Expanded releases accumulate in ui.openReleases, so `.song.open` matches
+     whichever was opened first — not the one a test just clicked. Always
+     address a card by its title. */
+  function card(name) {
+    var found = null;
+    [].forEach.call(qa('#view .song'), function (el) {
+      var head = el.querySelector('.song-head');
+      if (head && head.textContent.indexOf(name) >= 0) found = el;
+    });
+    return found;
+  }
+  function openCard(name) {
+    var c = card(name);
+    if (c && c.className.indexOf('open') < 0) c.querySelector('.song-head').click();
+    return card(name);
+  }
+  function closeCard(name) {
+    var c = card(name);
+    if (c && c.className.indexOf('open') >= 0) c.querySelector('.song-head').click();
   }
 
   var view = document.getElementById('view');
@@ -81,7 +141,7 @@
   // ---- songs ----
   t('songs list', function () {
     nav('songs');
-    ok('six demo songs', qa('.song').length === 6, qa('.song').length + ' rows');
+    ok('seven demo songs', qa('.song').length === 7, qa('.song').length + ' rows');
     ok('status pill present', qa('.status').length > 0);
   });
 
@@ -90,7 +150,7 @@
     q('#new-song').value = 'Test Track One';
     click('[data-act="add-song"]');
     ok('song added', text().indexOf('Test Track One') >= 0);
-    ok('seven songs now', qa('.song').length === 7, qa('.song').length + ' rows');
+    ok('eight songs now', qa('.song').length === 8, qa('.song').length + ' rows');
   });
 
   t('expand a song', function () {
@@ -119,7 +179,7 @@
     click('[data-act="filter-stage"][data-id="mixing"]');
     ok('filtered to mixing', qa('.song').length === 1, qa('.song').length + ' rows');
     click('[data-act="filter-stage"][data-id="all"]');
-    ok('unfiltered', qa('.song').length === 7, qa('.song').length + ' rows');
+    ok('unfiltered', qa('.song').length === 8, qa('.song').length + ' rows');
   });
 
   t('search songs', function () {
@@ -131,7 +191,7 @@
     var s2 = q('#song-q');
     s2.value = '';
     s2.dispatchEvent(new Event('input', { bubbles: true }));
-    ok('search clears', qa('.song').length === 7, qa('.song').length + ' rows');
+    ok('search clears', qa('.song').length === 8, qa('.song').length + ' rows');
   });
 
   // ---- tasks ----
@@ -316,7 +376,236 @@
     ok('amounts back', text().indexOf('••••') < 0);
   });
 
+  // ---- album mode ----
+
+  t('album board on studio', function () {
+    nav('studio');
+    ok('quest board renders', !!q('.quest'));
+    ok('progress ring drawn', !!q('.ring'));
+    ok('one objective, not a list', qa('.objective').length === 1, qa('.objective').length + ' objectives');
+    ok('track map has six tracks', qa('.trackmap .track').length === 6,
+       qa('.trackmap .track').length + ' tracks');
+    ok('milestones rendered', qa('.stone').length === 8, qa('.stone').length + ' milestones');
+    ok('some milestones unlocked', qa('.stone.got').length > 0);
+    ok('not all unlocked', qa('.stone.got').length < 8, qa('.stone.got').length + ' of 8');
+  });
+
+  /* An earlier test ticks off the sample's one overdue task, so the late item
+     this depends on is created here rather than assumed. */
+  t('objective prioritises overdue over the weakest link', function () {
+    nav('studio');
+    ok('falls back to the furthest-behind track',
+       q('.obj-tag').textContent.trim() === 'Weakest link',
+       'tag was ' + q('.obj-tag').textContent);
+
+    nav('tasks');
+    q('#new-task').value = 'Overdue album thing';
+    q('#new-task-due').value = '2026-01-05';
+    var rel = q('#new-task-release');
+    [].forEach.call(rel.options, function (o) { if (o.textContent.indexOf('Low Ceilings') >= 0) rel.value = o.value; });
+    click('[data-act="add-task"]');
+
+    nav('studio');
+    ok('overdue now wins', q('.obj-tag').textContent.trim() === 'Overdue',
+       'tag was ' + q('.obj-tag').textContent);
+    ok('and names it', q('.obj-title').textContent.indexOf('Overdue album thing') >= 0,
+       q('.obj-title').textContent);
+
+    // put it back so later counts are unaffected
+    nav('tasks');
+    var del = null;
+    [].forEach.call(qa('.task'), function (el) {
+      if (el.textContent.indexOf('Overdue album thing') >= 0) del = el.querySelector('[data-act="del-task"]');
+    });
+    if (del) del.click();
+    click('[data-act="dismiss-undo"]');
+  });
+
+  t('album filter on tasks', function () {
+    nav('tasks');
+    ok('album chip present', !!q('.chip-album'));
+    click('.chip-album');
+    var n = qa('.task').length;
+    ok('album filter narrows the list', n > 0 && n < 8, n + ' tasks');
+    click('[data-act="filter-tasks"][data-id="open"]');
+  });
+
+  /* The gate is the whole design of this feature: below six tracks the board
+     is decoration, so it must be impossible to switch on. */
+  t('album mode is gated at six tracks', function () {
+    nav('releases');
+    q('#new-release').value = 'Tiny Single';
+    click('[data-act="add-release"]');
+    ok('new release is listed', !!card('Tiny Single'));
+
+    var c = openCard('Tiny Single');
+    var body = c.querySelector('.song-body');
+    ok('no album toggle under six tracks', !body.querySelector('[data-act="toggle-album"]'));
+    ok('it says what unlocks it', body.textContent.indexOf('Unlocks at 6 tracks') >= 0,
+       body.textContent.slice(0, 120));
+    closeCard('Tiny Single');
+  });
+
+  t('album mode toggles on the EP', function () {
+    nav('releases');
+    var c = openCard('Low Ceilings');
+    var toggle = c.querySelector('[data-act="toggle-album"]');
+    ok('toggle present at six tracks', !!toggle);
+    ok('toggle is on', toggle && toggle.checked);
+
+    toggle.click();
+    nav('studio');
+    ok('turning it off removes the board', !q('.quest'));
+
+    nav('releases');
+    var c2 = openCard('Low Ceilings');
+    c2.querySelector('[data-act="toggle-album"]').click();
+    nav('studio');
+    ok('turning it back on restores the board', !!q('.quest'));
+    closeCard('Low Ceilings');
+  });
+
+  // ---- taxes ----
+
+  t('tax section', function () {
+    nav('money');
+    ok('tax section renders', text().indexOf('Taxes') >= 0);
+    ok('year chips present', qa('[data-act="tax-year"]').length > 0);
+    ok('flags missing photos', text().indexOf('Missing a photo') >= 0);
+    var tiles = qa('.tile');
+    var noPhoto = null;
+    [].forEach.call(tiles, function (el) {
+      if (el.textContent.indexOf('No photo') === 0) noPhoto = el.querySelector('.tile-value').textContent.trim();
+    });
+    ok('no-photo count is nonzero before any are added', noPhoto && noPhoto !== '0', 'was ' + noPhoto);
+  });
+
+  t('receipt button on expense rows', function () {
+    nav('money');
+    ok('camera button on expenses', qa('[data-act="receipts"]').length > 0);
+    ok('no camera button on income',
+       !q('tr [data-act="receipts"][data-kind="inc"]'));
+  });
+
+  /* Full round trip: a real image through the downscaler into IndexedDB and
+     back out as a thumbnail. pickReceiptPhoto builds its own <input> and
+     clicks it, which headless cannot answer, so createElement is intercepted
+     to hand the file over directly. */
+  await ta('attach a receipt photo end to end', async function () {
+    nav('money');
+    var openBtn = q('[data-act="receipts"]');
+    var expId = openBtn.getAttribute('data-id');
+    openBtn.click();
+    ok('receipt dialog opens', !document.getElementById('modal').hidden);
+    ok('dialog says where photos go', document.getElementById('modal').textContent.indexOf('kept inside the app') >= 0);
+
+    // a 40x30 red PNG, big enough to prove the canvas path runs
+    var c = document.createElement('canvas');
+    c.width = 40; c.height = 30;
+    var cx = c.getContext('2d');
+    cx.fillStyle = '#c00'; cx.fillRect(0, 0, 40, 30);
+    var blob = await new Promise(function (r) { c.toBlob(r, 'image/png'); });
+    var file = new File([blob], 'receipt.png', { type: 'image/png' });
+
+    var realCreate = document.createElement.bind(document);
+    var captured = null;
+    document.createElement = function (tag) {
+      var el = realCreate(tag);
+      if (String(tag).toLowerCase() === 'input') { captured = el; el.click = function () {}; }
+      return el;
+    };
+    q('[data-act="add-shot"]').click();
+    document.createElement = realCreate;
+
+    ok('file input was created', !!captured);
+    var fired = false;
+    captured.addEventListener('change', function () { fired = true; });
+    var dt = new DataTransfer();
+    dt.items.add(file);
+    captured.files = dt.files;
+    captured.dispatchEvent(new Event('change'));
+
+    var landed = await waitFor(function () {
+      return JSON.parse(localStorage.getItem('remix.v1')).receipts.length === 1;
+    });
+
+    if (!landed) {
+      var probe = [];
+      probe.push('changeFired=' + fired);
+      probe.push('toast=' + (document.getElementById('toast').textContent || '(none)'));
+      probe.push('errs=' + (window.__errs.join(' | ') || 'none'));
+      probe.push('inputFiles=' + (captured.files ? captured.files.length : 'null'));
+      var st = JSON.parse(localStorage.getItem('remix.v1'));
+      probe.push('expense=' + expId + '/' + st.expenses.some(function (e) { return e.id === expId; }));
+      probe.push('receipts=' + (st.receipts && st.receipts.length));
+      /* A hang here with changeFired=true, no toast and no error means the run
+         picked up --virtual-time-budget: IndexedDB transactions never settle
+         under it, so the await inside addReceipt waits forever. Run in real
+         time (see the README) rather than hunting for a bug that is not there. */
+      out.push('DIAG  ' + probe.join('  '));
+    }
+
+    var raw = JSON.parse(localStorage.getItem('remix.v1'));
+    ok('receipt record saved', landed && raw.receipts.length === 1, raw.receipts.length + ' records');
+    ok('stored in app, no folder linked', raw.receipts[0] && raw.receipts[0].store === 'app',
+       raw.receipts[0] ? raw.receipts[0].store : 'none');
+    ok('bound to the right expense', raw.receipts[0] && raw.receipts[0].expenseId === expId);
+    ok('converted to jpeg', raw.receipts[0] && /\.jpg$/.test(raw.receipts[0].name),
+       raw.receipts[0] ? raw.receipts[0].name : '');
+    ok('downscaled to something small', raw.receipts[0] && raw.receipts[0].size > 0,
+       raw.receipts[0] ? raw.receipts[0].size + ' bytes' : '');
+
+    await waitFor(function () { return !!q('.shot-img img'); });
+    ok('thumbnail rendered from storage', !!q('.shot-img img'),
+       q('.shot-img') ? q('.shot-img').textContent : 'no slot');
+
+    click('[data-act="close-modal"]');
+    nav('money');
+    ok('row now marks a receipt', !!q('.btn-shot.has'));
+
+    var tiles2 = qa('.tile');
+    var withPhoto = null;
+    [].forEach.call(tiles2, function (el) {
+      if (el.textContent.indexOf('With a photo') === 0) withPhoto = el.querySelector('.tile-value').textContent.trim();
+    });
+    ok('tax coverage moved off zero', withPhoto && withPhoto !== '0%', 'was ' + withPhoto);
+  });
+
+  await ta('remove a receipt photo', async function () {
+    nav('money');
+    q('.btn-shot.has').click();
+    await waitFor(function () { return !!q('[data-act="del-shot"]'); });
+    q('[data-act="del-shot"]').click();
+    var gone = await waitFor(function () {
+      return JSON.parse(localStorage.getItem('remix.v1')).receipts.length === 0;
+    });
+    var raw = JSON.parse(localStorage.getItem('remix.v1'));
+    ok('receipt record removed', gone && raw.receipts.length === 0, raw.receipts.length + ' left');
+    var btn = q('[data-act="close-modal"]');
+    if (btn) btn.click();
+    nav('money');
+    ok('camera badge cleared', !q('.btn-shot.has'));
+  });
+
+  // ---- file search ----
+
+  t('file search is offered only with a folder', function () {
+    nav('songs');
+    if (!q('.song-body')) q('.song-head').click();
+    /* No folder can be linked in a headless run, so the button must be absent
+       rather than present and broken. */
+    ok('no search button without a vault', !q('[data-act="find-files"]'));
+    ok('it explains the fallback', q('.song-body').textContent.indexOf('No folder linked yet') >= 0);
+  });
+
   // ---- settings / vault ----
+  t('settings receipts card', function () {
+    nav('settings');
+    ok('receipts card present', text().indexOf('Receipts folder') >= 0);
+    ok('says it is the only writable folder', text().indexOf('only') >= 0 &&
+       text().indexOf('writes to') >= 0);
+  });
+
   t('settings vault card', function () {
     nav('settings');
     ok('vault card present', text().indexOf('Your music folder') >= 0);
@@ -330,7 +619,7 @@
     var raw = localStorage.getItem('remix.v1');
     ok('state saved to localStorage', !!raw && raw.length > 500, raw ? raw.length + ' bytes' : 'nothing');
     var parsed = JSON.parse(raw);
-    ok('songs persisted', parsed.songs.length === 7, parsed.songs.length + ' songs');
+    ok('songs persisted', parsed.songs.length === 8, parsed.songs.length + ' songs');
     ok('expenses persisted', parsed.expenses.length === 9, parsed.expenses.length + ' expenses');
   });
 
@@ -345,7 +634,19 @@
   ok('no uncaught errors', window.__errs.length === 0, window.__errs.join(' | '));
 
   out.unshift(fails === 0 ? '=== ALL PASS ===' : '=== ' + fails + ' FAILED ===');
-  document.getElementById('results').textContent = out.join('\n');
+  var report = out.join('\n');
+  document.getElementById('results').textContent = report;
+  /* Parked for the ?read=1 pass. Written last so a crash mid-suite leaves the
+     previous run's results rather than a half-finished one. */
+  try { localStorage.setItem('remix.selftest', report); } catch (e) { /* nothing to report with */ }
+  document.title = 'selftest done';
+
+  /* Close rather than waiting to be killed. Force-terminating Chromium can
+     discard a localStorage write that has not been flushed yet, which loses
+     the whole report and looks exactly like the suite having hung. Closing
+     cleanly flushes on the way out, and lets the runner wait on process exit
+     instead of guessing at a sleep. */
+  setTimeout(function () { try { window.close(); } catch (e) { /* headless may refuse */ } }, 400);
 })();
 </script>
 </body>

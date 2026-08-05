@@ -19,7 +19,9 @@
 
   var IDB_NAME  = 'remix-vault';
   var IDB_STORE = 'handles';
+  var IDB_BLOBS = 'blobs';             /* receipt photos, when no folder is linked */
   var ROOT_KEY  = 'root';
+  var RECEIPTS_KEY = 'receipts-root';  /* the one folder Remix is allowed to write to */
 
   /* ---------- small helpers ---------- */
 
@@ -209,6 +211,9 @@
       tasks: [],
       expenses: [],
       income: [],
+      /* Photo records only. The image itself is on disk or in IndexedDB —
+         never in here, which is what keeps the JSON export openable. */
+      receipts: [],
       /* path -> songId, written only when you assign a file by hand. An empty
          string means "explicitly nobody", which is how you detach a file the
          title matcher grabbed by mistake. Absent means "let the matcher
@@ -227,7 +232,10 @@
     taskFilter: 'open',     /* open | all | done */
     openReleases: {},
     undos: [],
-    playing: ''             /* path of the file with a live <audio> */
+    playing: '',            /* path of the file with a live <audio> */
+    searchSong: '',         /* song the file-search modal is attaching to */
+    receiptFor: '',         /* expense the receipt modal is open on */
+    taxYear: ''
   };
 
   function load() {
@@ -301,6 +309,7 @@
         budget: num(x.budget),
         notes: str(x.notes, 4000),
         done: !!x.done,
+        albumMode: !!x.albumMode,
         created: date(x.created) || todayISO()
       });
     });
@@ -346,6 +355,19 @@
       });
     });
 
+    arr(s.receipts).forEach(function (x) {
+      if (!x || typeof x !== 'object') return;
+      out.receipts.push({
+        id: fixId(x.id),
+        expenseId: str(x.expenseId, 64),
+        added: date(x.added) || todayISO(),
+        name: str(x.name, 200),
+        size: num(x.size),
+        store: x.store === 'disk' ? 'disk' : 'app',
+        path: str(x.path, 500)
+      });
+    });
+
     if (s.fileLinks && typeof s.fileLinks === 'object') {
       Object.keys(s.fileLinks).slice(0, 20000).forEach(function (path) {
         var v = s.fileLinks[path];
@@ -360,6 +382,7 @@
     var live = {};
     out.songs.forEach(function (x) { live[x.id] = 'song'; });
     out.releases.forEach(function (x) { live[x.id] = 'release'; });
+    out.expenses.forEach(function (x) { live[x.id] = 'expense'; });
 
     var fix = function (obj, field, want) {
       var v = obj[field];
@@ -372,6 +395,12 @@
     out.tasks.forEach(function (x) { fix(x, 'songId', 'song'); fix(x, 'releaseId', 'release'); });
     out.expenses.forEach(function (x) { fix(x, 'songId', 'song'); fix(x, 'releaseId', 'release'); });
     out.income.forEach(function (x) { fix(x, 'releaseId', 'release'); });
+    out.receipts.forEach(function (x) { fix(x, 'expenseId', 'expense'); });
+    /* A photo whose expense did not survive the file has nothing to hang off
+       and would be invisible forever. The blob is left in IndexedDB rather
+       than deleted here — migrate runs on import previews too, and silently
+       destroying data during a preview would be indefensible. */
+    out.receipts = out.receipts.filter(function (x) { return !!x.expenseId; });
 
     Object.keys(out.fileLinks).forEach(function (p) {
       var v = out.fileLinks[p];
@@ -499,6 +528,118 @@
     return sum(state.income.filter(function (e) { return !e.releaseId; }), function (e) { return e.amount; });
   }
 
+  /* ---------- album mode ----------
+
+     A record is a different job from a song. Six tracks all sitting at "demo"
+     is not 60% of an album — it is one decision made six times and nothing
+     finished. Album Mode answers a single question, loudly: what is the one
+     thing that moves this record closest to done today.
+
+     It unlocks at six tracks because below that the answer is obvious and a
+     board is just decoration. */
+
+  var ALBUM_MIN_TRACKS = 6;
+
+  /* How far through the pipeline each stage actually is. Not evenly spaced:
+     tracking is the long middle, and the jump from mastering to released is
+     an upload, not a month. */
+  var STAGE_WEIGHT = {
+    idea: 0, demo: 0.2, tracking: 0.45, mixing: 0.7, mastering: 0.9, released: 1
+  };
+
+  /* A shelved track is not part of the record, so it counts neither toward the
+     six nor against the percentage. */
+  function albumTracks(r) {
+    return songsIn(r.id).filter(function (s) { return s.status !== 'shelved'; });
+  }
+
+  function canAlbumMode(r) { return albumTracks(r).length >= ALBUM_MIN_TRACKS; }
+
+  function albumRelease() {
+    var on = state.releases.filter(function (r) { return r.albumMode && !r.done; });
+    return on.length ? on[0] : null;
+  }
+
+  function albumProgress(r) {
+    var t = albumTracks(r);
+    if (!t.length) return 0;
+    return sum(t, function (s) { return STAGE_WEIGHT[s.status] || 0; }) / t.length;
+  }
+
+  function atLeast(song, stage) {
+    return (STAGE_WEIGHT[song.status] || 0) >= STAGE_WEIGHT[stage];
+  }
+
+  function albumTasks(r) {
+    var ids = {};
+    albumTracks(r).forEach(function (s) { ids[s.id] = 1; });
+    return state.tasks.filter(function (t) {
+      return t.releaseId === r.id || (t.songId && ids[t.songId]);
+    });
+  }
+
+  function albumMilestones(r) {
+    var t = albumTracks(r);
+    var n = t.length;
+    var atOrPast = function (stage) {
+      return t.filter(function (s) { return atLeast(s, stage); }).length;
+    };
+    var spent = spentOnRelease(r.id);
+    return [
+      { label: 'The record exists', hint: n + ' tracks attached', done: n >= ALBUM_MIN_TRACKS },
+      { label: 'Every track demoed', hint: atOrPast('demo') + ' of ' + n, done: atOrPast('demo') === n },
+      { label: 'Half of it tracked', hint: atOrPast('tracking') + ' of ' + n, done: atOrPast('tracking') >= Math.ceil(n / 2) },
+      { label: 'Every track tracked', hint: atOrPast('tracking') + ' of ' + n, done: atOrPast('tracking') === n },
+      { label: 'First master back', hint: atOrPast('mastering') + ' mastered', done: atOrPast('mastering') >= 1 },
+      { label: 'Every track mastered', hint: atOrPast('mastering') + ' of ' + n, done: atOrPast('mastering') === n },
+      { label: 'Budget held', hint: r.budget ? money0(spent) + ' of ' + money0(r.budget) : 'no budget set',
+        done: !!r.budget && spent <= r.budget && atOrPast('mastering') === n },
+      { label: 'Shipped', hint: r.done ? 'out in the world' : 'not yet', done: !!r.done }
+    ];
+  }
+
+  /* One objective, never a list. The order below is the argument: something
+     genuinely late beats something merely next, an unstarted track beats a
+     nearly-finished one, and an upload beats both once the work is done. */
+  function albumObjective(r) {
+    var tracks = albumTracks(r);
+    var tasks = albumTasks(r).filter(function (t) { return !t.done; });
+
+    var late = tasks.filter(function (t) {
+      var d = daysUntil(t.due);
+      return d !== null && d < 0;
+    }).sort(function (a, b) { return a.due < b.due ? -1 : 1; });
+    if (late.length) {
+      var d = -daysUntil(late[0].due);
+      return { title: late[0].title, why: plural(d, 'day', 'days') + ' late — it is holding up the record.', tag: 'Overdue' };
+    }
+
+    var behind = tracks.slice().sort(function (a, b) {
+      return (STAGE_WEIGHT[a.status] || 0) - (STAGE_WEIGHT[b.status] || 0);
+    });
+    var worst = behind[0];
+    var allMastered = tracks.filter(function (s) { return atLeast(s, 'mastering'); }).length === tracks.length;
+
+    if (allMastered && !r.done) {
+      return { title: 'Ship it', why: 'Every track is mastered. The only thing left is the upload.', tag: 'Final' };
+    }
+
+    if (worst && (STAGE_WEIGHT[worst.status] || 0) < 0.9) {
+      var next = STATUSES[Math.min(STATUS_IX[worst.status] + 1, STATUS_IX.released)];
+      return {
+        title: 'Move "' + (worst.title || 'Untitled') + '" to ' + next.label.toLowerCase(),
+        why: 'It is the furthest behind, so it is what the finish date is waiting on.',
+        tag: 'Weakest link'
+      };
+    }
+
+    var due = tasks.filter(function (t) { return isYMD(t.due); })
+      .sort(function (a, b) { return a.due < b.due ? -1 : 1; });
+    if (due.length) return { title: due[0].title, why: 'Next thing with a date on it.', tag: 'Next up' };
+    if (tasks.length) return { title: tasks[0].title, why: 'Nothing is dated, so this is as good a place as any.', tag: 'Next up' };
+    return { title: 'Add what is left to do', why: 'No open tasks on this record, and it is not finished yet.', tag: 'Empty' };
+  }
+
   function byCategory(rows, field) {
     var map = {};
     rows.forEach(function (r) {
@@ -533,11 +674,16 @@
     scanning: false,
     scanned: false,
     counted: 0,
+    total: 0,
+    phase: '',          /* listing | reading, while scanning */
     truncated: false,
     error: ''
   };
 
-  var MAX_FILES = 6000;
+  /* A serious stem library runs to five figures. The listing pass is cheap and
+     the metadata pass is parallel, so the ceiling is about memory and the
+     honesty of the search box rather than time. */
+  var MAX_FILES = 20000;
   var MAX_DEPTH = 8;
 
   var AUDIO_EXT = ['wav', 'mp3', 'aif', 'aiff', 'flac', 'm4a', 'ogg', 'opus', 'aac', 'wma', 'caf'];
@@ -579,42 +725,50 @@
 
   function idb() {
     return new Promise(function (resolve, reject) {
-      var req = indexedDB.open(IDB_NAME, 1);
+      /* Version 2 added the blob store for receipt photos. The upgrade is
+         additive and guarded, so an install that already has version 1 keeps
+         its linked folder rather than being handed an empty database. */
+      var req = indexedDB.open(IDB_NAME, 2);
       req.onupgradeneeded = function () {
-        if (!req.result.objectStoreNames.contains(IDB_STORE)) req.result.createObjectStore(IDB_STORE);
+        var db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+        if (!db.objectStoreNames.contains(IDB_BLOBS)) db.createObjectStore(IDB_BLOBS);
       };
       req.onsuccess = function () { resolve(req.result); };
       req.onerror = function () { reject(req.error); };
     });
   }
 
-  function idbSet(key, val) {
+  function idbSet(key, val, store) {
     return idb().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var tx = db.transaction(IDB_STORE, 'readwrite');
-        tx.objectStore(IDB_STORE).put(val, key);
+        var s = store || IDB_STORE;
+        var tx = db.transaction(s, 'readwrite');
+        tx.objectStore(s).put(val, key);
         tx.oncomplete = function () { resolve(); };
         tx.onerror = function () { reject(tx.error); };
       });
     });
   }
 
-  function idbGet(key) {
+  function idbGet(key, store) {
     return idb().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var tx = db.transaction(IDB_STORE, 'readonly');
-        var r = tx.objectStore(IDB_STORE).get(key);
+        var s = store || IDB_STORE;
+        var tx = db.transaction(s, 'readonly');
+        var r = tx.objectStore(s).get(key);
         r.onsuccess = function () { resolve(r.result || null); };
         r.onerror = function () { reject(r.error); };
       });
     });
   }
 
-  function idbDel(key) {
+  function idbDel(key, store) {
     return idb().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var tx = db.transaction(IDB_STORE, 'readwrite');
-        tx.objectStore(IDB_STORE).delete(key);
+        var s = store || IDB_STORE;
+        var tx = db.transaction(s, 'readwrite');
+        tx.objectStore(s).delete(key);
         tx.oncomplete = function () { resolve(); };
         tx.onerror = function () { reject(tx.error); };
       });
@@ -623,6 +777,11 @@
 
   /* --- walking the folder --- */
 
+  /* Phase one: names only. Enumerating a directory is cheap; asking each entry
+     for its File (which is what yields size and modified date) is a syscall,
+     and doing that one-at-a-time inside the walk is what made a real stem
+     library take minutes. Collect handles here, resolve metadata in parallel
+     below. */
   async function walk(dir, prefix, depth, out) {
     if (depth > MAX_DEPTH) return;
     for await (var entry of dir.values()) {
@@ -643,25 +802,44 @@
          folder's worth of .asd peak files helps nobody. */
       if (!isAudio(ext) && ART_EXT.indexOf(ext) < 0 && DOC_EXT.indexOf(ext) < 0) continue;
 
-      var size = 0, mtime = 0;
-      try {
-        var f = await entry.getFile();
-        size = f.size;
-        mtime = f.lastModified;
-      } catch (e) { /* locked by a DAW, list it anyway */ }
-
       out.push({
         path: path,
         name: name,
         ext: ext,
         kind: kindOf(path, ext),
         audio: isAudio(ext),
-        size: size,
-        mtime: mtime,
-        sq: squash(path)
+        size: 0,
+        mtime: 0,
+        sq: squash(path),
+        lower: name.toLowerCase(),
+        h: entry
       });
       vault.counted = out.length;
     }
+  }
+
+  /* Phase two: metadata, a slice at a time. A fixed number of stats in flight
+     keeps thousands of files fast without opening thousands of handles at
+     once, which is its own way to make a machine unhappy. */
+  var META_CONCURRENCY = 24;
+
+  async function fillMeta(files, onProgress) {
+    var i = 0;
+    async function worker() {
+      while (i < files.length) {
+        var me = i++;
+        var f = files[me];
+        try {
+          var file = await f.h.getFile();
+          f.size = file.size;
+          f.mtime = file.lastModified;
+        } catch (e) { /* locked by a DAW, list it anyway */ }
+        if ((me & 255) === 0 && onProgress) onProgress(me);
+      }
+    }
+    var pool = [];
+    for (var w = 0; w < Math.min(META_CONCURRENCY, files.length); w++) pool.push(worker());
+    await Promise.all(pool);
   }
 
   async function scanVault(quiet) {
@@ -670,11 +848,16 @@
     vault.truncated = false;
     vault.error = '';
     vault.counted = 0;
+    vault.phase = 'listing';
     if (!quiet) render();
 
     var out = [];
     try {
       await walk(vault.handle, '', 0, out);
+      vault.phase = 'reading';
+      vault.total = out.length;   /* vault.files is still last scan's list here */
+      if (!quiet) render();
+      await fillMeta(out, function (n) { vault.counted = n; });
       out.sort(function (a, b) { return a.path.localeCompare(b.path); });
       vault.files = out;
       vault.scanned = true;
@@ -688,6 +871,7 @@
       vault.scanned = false;
     }
     vault.scanning = false;
+    vault.phase = '';
     render();
   }
 
@@ -739,6 +923,20 @@
     vault.supported = vault.secure && typeof window.showDirectoryPicker === 'function';
     if (!vault.supported) return;
 
+    /* The receipts folder is independent of the music folder — either, both or
+       neither may be linked, and one being unavailable must not stop the other
+       from coming back. */
+    try {
+      var rh = await idbGet(RECEIPTS_KEY);
+      if (rh) {
+        receipts.handle = rh;
+        receipts.name = rh.name || 'your receipts folder';
+        try { receipts.perm = await rh.queryPermission({ mode: 'readwrite' }); }
+        catch (e) { receipts.perm = 'prompt'; }
+        render();
+      }
+    } catch (e) { /* no receipts folder linked */ }
+
     var handle = null;
     try { handle = await idbGet(ROOT_KEY); } catch (e) { handle = null; }
     if (!handle) return;
@@ -754,6 +952,204 @@
     }
     if (vault.perm === 'granted') await scanVault(true);
     else render();
+  }
+
+  /* ---------- receipts ----------
+
+     Invoice photos, for the version of you that has to answer a tax question
+     eighteen months from now. Two storage paths, in this order:
+
+       1. A receipts folder you linked. Remix writes real JPEGs into
+          <folder>/<year>/<release>/ — files an accountant can open, that
+          outlive this browser profile entirely.
+       2. Failing that, IndexedDB, and the photo rides along in the JSON
+          backup so it is at least recoverable.
+
+     This is the ONLY folder Remix ever asks to write to. The music vault is
+     opened read-only and stays that way; the two handles are separate, and
+     write access to one grants nothing over the other. */
+
+  var receipts = {
+    handle: null,
+    name: '',
+    perm: 'unknown',
+    error: ''
+  };
+
+  /* A phone camera produces a 4-megapixel wall of JPEG for a piece of paper
+     the size of a hand. Receipts have to stay legible, not archival, so the
+     long edge is capped and the rest is thrown away — the difference between
+     a 4 MB original and a 250 KB copy across a few hundred receipts is what
+     decides whether the backup file is still openable. */
+  var RECEIPT_MAX_EDGE = 1800;
+  var RECEIPT_QUALITY = 0.82;
+
+  function downscaleImage(file) {
+    return new Promise(function (resolve) {
+      if (!/^image\//.test(file.type)) { resolve(file); return; }
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var w = img.naturalWidth, h = img.naturalHeight;
+        var scale = Math.min(1, RECEIPT_MAX_EDGE / Math.max(w, h));
+        if (scale >= 1 && file.size < 400000) { URL.revokeObjectURL(url); resolve(file); return; }
+        var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+        var c = document.createElement('canvas');
+        c.width = cw; c.height = ch;
+        var ctx = c.getContext('2d');
+        /* White underneath: a transparent PNG receipt flattened onto nothing
+           becomes black-on-black the moment it is saved as JPEG. */
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, cw, ch);
+        ctx.drawImage(img, 0, 0, cw, ch);
+        c.toBlob(function (blob) {
+          URL.revokeObjectURL(url);
+          resolve(blob || file);
+        }, 'image/jpeg', RECEIPT_QUALITY);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); resolve(file); };
+      img.src = url;
+    });
+  }
+
+  /* Windows will not take these in a filename, and neither will anyone trying
+     to read the folder later. */
+  function safeName(s) {
+    return String(s == null ? '' : s).replace(/[\\/:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 60) || 'untitled';
+  }
+
+  function receiptFileName(exp, n) {
+    var who = safeName(exp.payee || 'receipt');
+    return exp.date + ' ' + who + (n > 1 ? ' (' + n + ')' : '') + '.jpg';
+  }
+
+  async function ensureDir(root, parts) {
+    var dir = root;
+    for (var i = 0; i < parts.length; i++) {
+      dir = await dir.getDirectoryHandle(safeName(parts[i]), { create: true });
+    }
+    return dir;
+  }
+
+  async function receiptsWritable() {
+    if (!receipts.handle) return false;
+    try {
+      if (receipts.perm !== 'granted') {
+        receipts.perm = await receipts.handle.queryPermission({ mode: 'readwrite' });
+      }
+      return receipts.perm === 'granted';
+    } catch (e) { return false; }
+  }
+
+  async function addReceipt(expenseId, file) {
+    var exp = state.expenses.filter(function (x) { return x.id === expenseId; })[0];
+    if (!exp) return;
+
+    var blob = await downscaleImage(file);
+    var existing = receiptsFor(expenseId).length;
+    var id = uid();
+    var name = receiptFileName(exp, existing + 1);
+    var rec = {
+      id: id, expenseId: expenseId, added: todayISO(), name: name,
+      size: blob.size, store: 'app', path: ''
+    };
+
+    if (await receiptsWritable()) {
+      try {
+        var year = (exp.date || todayISO()).slice(0, 4);
+        var folder = exp.releaseId ? releaseTitle(exp.releaseId) : 'Unfiled';
+        var dir = await ensureDir(receipts.handle, [year, folder]);
+        var fh = await dir.getFileHandle(name, { create: true });
+        var w = await fh.createWritable();
+        await w.write(blob);
+        await w.close();
+        rec.store = 'disk';
+        rec.path = year + '/' + safeName(folder) + '/' + name;
+      } catch (e) {
+        receipts.error = String(e && e.message ? e.message : e);
+        rec.store = 'app';
+      }
+    }
+
+    if (rec.store === 'app') {
+      try { await idbSet('r:' + id, blob, IDB_BLOBS); }
+      catch (e) { toast('Could not store that photo — browser storage refused it.'); return; }
+    }
+
+    state.receipts.push(rec);
+    commit();
+    toast(rec.store === 'disk'
+      ? 'Saved to your receipts folder as ' + rec.path
+      : 'Saved in the app. Link a receipts folder to keep these as real files.');
+  }
+
+  async function receiptBlob(rec) {
+    if (rec.store === 'disk') {
+      if (!receipts.handle) return null;
+      var parts = rec.path.split('/');
+      var dir = receipts.handle;
+      for (var i = 0; i < parts.length - 1; i++) dir = await dir.getDirectoryHandle(parts[i]);
+      var fh = await dir.getFileHandle(parts[parts.length - 1]);
+      return await fh.getFile();
+    }
+    return await idbGet('r:' + rec.id, IDB_BLOBS);
+  }
+
+  /* Deleting the record always works; deleting the file is best-effort, since
+     the folder may not be connected this session. Better to drop the pointer
+     than to refuse and leave a receipt attached to a deleted expense. */
+  async function removeReceipt(id) {
+    var rec = state.receipts.filter(function (r) { return r.id === id; })[0];
+    if (!rec) return;
+    state.receipts = state.receipts.filter(function (r) { return r.id !== id; });
+    commit();
+    try {
+      if (rec.store === 'app') await idbDel('r:' + rec.id, IDB_BLOBS);
+      else if (await receiptsWritable()) {
+        var parts = rec.path.split('/');
+        var dir = receipts.handle;
+        for (var i = 0; i < parts.length - 1; i++) dir = await dir.getDirectoryHandle(parts[i]);
+        await dir.removeEntry(parts[parts.length - 1]);
+      }
+    } catch (e) { /* the record is gone either way */ }
+  }
+
+  function receiptsFor(expenseId) {
+    return state.receipts.filter(function (r) { return r.expenseId === expenseId; });
+  }
+
+  async function linkReceiptsFolder() {
+    if (!vault.supported) return;
+    var handle;
+    try {
+      handle = await window.showDirectoryPicker({ id: 'remix-receipts', mode: 'readwrite' });
+    } catch (e) { return; }
+    receipts.handle = handle;
+    receipts.name = handle.name;
+    receipts.perm = 'granted';
+    receipts.error = '';
+    try { await idbSet(RECEIPTS_KEY, handle); } catch (e) { /* will not survive reload */ }
+    render();
+    toast('Receipts folder linked. New photos are written here as real files.');
+  }
+
+  async function reconnectReceipts() {
+    if (!receipts.handle) return;
+    try {
+      receipts.perm = await receipts.handle.requestPermission({ mode: 'readwrite' });
+    } catch (e) {
+      receipts.error = String(e && e.message ? e.message : e);
+    }
+    render();
+  }
+
+  async function forgetReceiptsFolder() {
+    receipts.handle = null;
+    receipts.name = '';
+    receipts.perm = 'unknown';
+    try { await idbDel(RECEIPTS_KEY); } catch (e) { /* nothing to forget */ }
+    render();
+    toast('Receipts folder unlinked. The files already written stay where they are.');
   }
 
   /* --- matching files to songs --- */
@@ -822,10 +1218,16 @@
 
   var playingURL = '';
 
+  /* The scan already holds a handle for every file, so the common case is one
+     call. Walking the path from the root is the fallback for a record that
+     outlived its scan. */
   async function fileAt(path) {
+    for (var i = 0; i < vault.files.length; i++) {
+      if (vault.files[i].path === path && vault.files[i].h) return await vault.files[i].h.getFile();
+    }
     var parts = path.split('/');
     var dir = vault.handle;
-    for (var i = 0; i < parts.length - 1; i++) dir = await dir.getDirectoryHandle(parts[i]);
+    for (var j = 0; j < parts.length - 1; j++) dir = await dir.getDirectoryHandle(parts[j]);
     var fh = await dir.getFileHandle(parts[parts.length - 1]);
     return await fh.getFile();
   }
@@ -948,6 +1350,98 @@
       '</svg><div class="legend">' + legend + '</div></div>';
   }
 
+  /* ---------- album board ---------- */
+
+  function progressRing(pct) {
+    var R = 34, C = 2 * Math.PI * R;
+    var len = (pct / 100) * C;
+    var col = pct >= 90 ? 'var(--series-4)' : (pct >= 50 ? 'var(--series-2)' : 'var(--series-5)');
+    return '<svg viewBox="0 0 84 84" width="84" height="84" class="ring" role="img" ' +
+      'aria-label="Album ' + Math.round(pct) + ' percent complete">' +
+      '<circle cx="42" cy="42" r="' + R + '" fill="none" stroke="var(--grid)" stroke-width="9"></circle>' +
+      '<circle cx="42" cy="42" r="' + R + '" fill="none" stroke="' + col + '" stroke-width="9" ' +
+      'stroke-linecap="round" stroke-dasharray="' + len.toFixed(2) + ' ' + (C - len).toFixed(2) + '" ' +
+      'transform="rotate(-90 42 42)"></circle>' +
+      '<text x="42" y="47" text-anchor="middle" class="ring-n" fill="var(--ink)">' + Math.round(pct) + '%</text>' +
+      '</svg>';
+  }
+
+  /* Six dots per track — the pipeline as a progress bar you can read at a
+     glance across the whole record, which is the thing a per-song list of
+     status pills never quite shows. */
+  function trackMap(tracks) {
+    var stages = ['idea', 'demo', 'tracking', 'mixing', 'mastering', 'released'];
+    var h = '<div class="trackmap">';
+    tracks.slice().sort(function (a, b) {
+      return (STAGE_WEIGHT[b.status] || 0) - (STAGE_WEIGHT[a.status] || 0);
+    }).forEach(function (s) {
+      h += '<div class="track"><span class="track-name">' + esc(s.title || 'Untitled') + '</span><span class="dots">';
+      stages.forEach(function (st) {
+        var on = atLeast(s, st);
+        h += '<span class="dot-stage' + (on ? ' on' : '') + '" title="' + esc(statusLabel(st)) + '"></span>';
+      });
+      h += '</span><span class="track-stage">' + esc(statusLabel(s.status)) + '</span></div>';
+    });
+    return h + '</div>';
+  }
+
+  function albumBoard(r) {
+    var tracks = albumTracks(r);
+    var pct = albumProgress(r) * 100;
+    var stones = albumMilestones(r);
+    var got = stones.filter(function (m) { return m.done; }).length;
+    var obj = albumObjective(r);
+    var tasks = albumTasks(r).filter(function (t) { return !t.done; })
+      .sort(function (a, b) {
+        if (isYMD(a.due) !== isYMD(b.due)) return isYMD(a.due) ? -1 : 1;
+        return a.due < b.due ? -1 : 1;
+      });
+    var d = daysUntil(r.target);
+
+    var h = '<div class="card quest">';
+
+    h += '<div class="quest-top">' + progressRing(pct) +
+      '<div class="song-grow">' +
+      '<div class="row" style="gap:9px">' +
+      '<span class="pill pill-album">Album Mode</span>' +
+      '<b class="quest-title">' + esc(r.title || 'Untitled') + '</b>' +
+      '</div>' +
+      '<div class="hint" style="margin-top:3px">' +
+      plural(tracks.length, 'track', 'tracks') + ' · ' + got + ' of ' + stones.length + ' milestones' +
+      (r.target ? ' · ' + (d === null ? '' : (d < 0 ? (-d) + ' days past target' :
+        (d === 0 ? 'target is today' : plural(d, 'day', 'days') + ' to target'))) : '') +
+      '</div></div>' +
+      '<button class="btn btn-sm" data-act="open-release" data-id="' + esc(r.id) + '">Open release</button>' +
+      '</div>';
+
+    h += '<div class="objective">' +
+      '<div class="obj-tag">' + esc(obj.tag) + '</div>' +
+      '<div class="obj-title">' + esc(obj.title) + '</div>' +
+      '<div class="obj-why">' + esc(obj.why) + '</div>' +
+      '</div>';
+
+    h += '<div class="subhead">The record</div>' + trackMap(tracks);
+
+    h += '<div class="subhead">Milestones</div><div class="stones">';
+    stones.forEach(function (m) {
+      h += '<div class="stone' + (m.done ? ' got' : '') + '">' +
+        '<span class="stone-mark">' + (m.done ? '&#10003;' : '&#9679;') + '</span>' +
+        '<span class="song-grow"><span class="stone-label">' + esc(m.label) + '</span>' +
+        '<span class="stone-hint">' + esc(m.hint) + '</span></span></div>';
+    });
+    h += '</div>';
+
+    h += '<div class="subhead">What is left' + (tasks.length ? ' — ' + tasks.length : '') + '</div>';
+    if (!tasks.length) {
+      h += '<div class="hint">No open tasks on this record.</div>';
+    } else {
+      tasks.slice(0, 8).forEach(function (t) { h += taskRow(t, true); });
+      if (tasks.length > 8) h += '<div class="hint" style="margin-top:8px">' + (tasks.length - 8) + ' more.</div>';
+    }
+
+    return h + '</div>';
+  }
+
   function demoBanner() {
     if (!inDemo()) return '';
     return '<div class="banner banner-demo">' +
@@ -1039,6 +1533,11 @@
       tile('Net', money0(net), net >= 0 ? 'in the black' : 'in the red', net >= 0 ? 'pos' : 'neg') +
       '</div>';
 
+    /* When a record is in Album Mode it leads, because that is the entire
+       point of turning it on. Everything else keeps its place underneath. */
+    var album = albumRelease();
+    if (album) h += albumBoard(album);
+
     h += '<div class="card"><h2>The pipeline</h2>' + pipelineStrip() +
       '<div class="hint" style="margin-top:10px">Click a stage to see just those songs.</div></div>';
 
@@ -1108,6 +1607,11 @@
 
   var PLAY_ICON = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">' +
     '<path d="M8 5v14l11-7z"/></svg>';
+
+  var CAMERA_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" ' +
+    'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>' +
+    '<circle cx="12" cy="13" r="4"/></svg>';
 
   function fileRow(f, showSong) {
     var sid = showSong ? songForFile(f) : '';
@@ -1184,12 +1688,15 @@
       '<button class="btn btn-sm" data-act="add-song-task" data-id="' + esc(s.id) + '">Add</button></div>';
 
     /* --- files --- */
-    h += '<div class="subhead">Files' + (files.length ? ' — ' + files.length : '') + '</div>';
+    h += '<div class="subhead">Files' + (files.length ? ' — ' + files.length : '') +
+      (vault.files.length ? '<button class="btn btn-sm" style="margin-left:auto" data-act="find-files" data-id="' +
+        esc(s.id) + '">Search the folder…</button>' : '') + '</div>';
     if (!vault.handle) {
       h += '<div class="hint">No folder linked yet. <button class="btn btn-sm" data-view="settings">Link one</button></div>';
     } else if (!files.length) {
       h += '<div class="hint">Nothing in the vault matches this title. Remix matches on the title, so a file ' +
-        'named after this song — anywhere in the folder — will show up here.</div>';
+        'named after this song — anywhere in the folder — will show up here. If it is named something else, ' +
+        'search the folder and attach it by hand.</div>';
     } else {
       files.forEach(function (f) { h += fileRow(f); });
     }
@@ -1287,16 +1794,30 @@
       '<button class="btn btn-primary" data-act="add-task">Add</button>' +
       '</div></div>';
 
+    var album = albumRelease();
+    var filters = ['open', 'all', 'done'];
+    if (album) filters.push('album');
+
     h += '<div class="row" style="margin-bottom:14px">' +
-      ['open', 'all', 'done'].map(function (f) {
-        var label = f === 'open' ? 'Open' : (f === 'all' ? 'Everything' : 'Done');
-        return '<button class="chip" data-act="filter-tasks" data-id="' + f + '" aria-pressed="' +
-          (ui.taskFilter === f ? 'true' : 'false') + '">' + label + '</button>';
+      filters.map(function (f) {
+        var label = f === 'open' ? 'Open' : (f === 'all' ? 'Everything' :
+          (f === 'done' ? 'Done' : 'Only ' + (album.title || 'the album')));
+        return '<button class="chip' + (f === 'album' ? ' chip-album' : '') +
+          '" data-act="filter-tasks" data-id="' + f + '" aria-pressed="' +
+          (ui.taskFilter === f ? 'true' : 'false') + '">' + esc(label) + '</button>';
       }).join('') + '</div>';
+
+    /* The album filter can outlive the mode being switched off, which would
+       otherwise leave the screen empty with no obvious way back. */
+    if (ui.taskFilter === 'album' && !album) ui.taskFilter = 'open';
+
+    var albumIds = {};
+    if (album) albumTasks(album).forEach(function (t) { albumIds[t.id] = 1; });
 
     var list = state.tasks.filter(function (t) {
       if (ui.taskFilter === 'open') return !t.done;
       if (ui.taskFilter === 'done') return t.done;
+      if (ui.taskFilter === 'album') return !t.done && albumIds[t.id];
       return true;
     });
 
@@ -1414,6 +1935,31 @@
       '<input class="inp bordered" data-reltask="' + esc(r.id) + '" placeholder="Add a task for this release…" style="flex:1">' +
       '<button class="btn btn-sm" data-act="add-release-task" data-id="' + esc(r.id) + '">Add</button></div>';
 
+    /* --- album mode --- */
+    var n = albumTracks(r).length;
+    var can = canAlbumMode(r);
+    h += '<div class="subhead">Album Mode</div>';
+    if (can || r.albumMode) {
+      h += '<div class="row">' +
+        '<label class="switch" style="gap:8px">' +
+        '<input type="checkbox" data-act="toggle-album" data-id="' + esc(r.id) + '"' +
+        (r.albumMode ? ' checked' : '') + '>' +
+        '<span class="switch-track"></span></label>' +
+        '<span class="hint">' + (r.albumMode
+          ? 'On. The quest board is at the top of Studio.'
+          : 'Turn it on to put this record\'s quest board at the top of Studio.') + '</span></div>';
+      if (r.albumMode && !can) {
+        h += '<div class="note note-warn" style="margin-top:10px"><div>' +
+          'This record is down to ' + plural(n, 'track', 'tracks') + '. Album Mode needs ' + ALBUM_MIN_TRACKS +
+          ' to switch on, but it is staying on rather than vanishing mid-project.</div></div>';
+      }
+    } else {
+      h += '<div class="hint">Unlocks at ' + ALBUM_MIN_TRACKS + ' tracks — ' +
+        (n ? 'this one has ' + n + '. ' + plural(ALBUM_MIN_TRACKS - n, 'more track', 'more tracks') + ' to go.'
+           : 'nothing is attached yet.') +
+        ' Below that, a board telling you what to work on is just decoration.</div>';
+    }
+
     h += '<div class="row row-end" style="margin-top:18px">' +
       '<label class="switch" style="gap:8px;margin-right:auto">' +
       '<input type="checkbox" data-act="toggle-release-done" data-id="' + esc(r.id) + '"' + (r.done ? ' checked' : '') + '>' +
@@ -1480,6 +2026,120 @@
   }
 
   /* ---------- money ---------- */
+
+  /* ---------- taxes ----------
+
+     The question this answers is not "what did I spend" — the tiles above
+     already do that. It is "which of these can I actually prove", which is
+     the only version of the question that matters in April. */
+
+  function taxYears() {
+    var ys = {};
+    state.expenses.forEach(function (e) { if (e.date) ys[e.date.slice(0, 4)] = 1; });
+    state.income.forEach(function (e) { if (e.date) ys[e.date.slice(0, 4)] = 1; });
+    var out = Object.keys(ys).sort().reverse();
+    return out;
+  }
+
+  function taxSection() {
+    var years = taxYears();
+    if (!years.length) return '';
+    var year = years.indexOf(ui.taxYear) >= 0 ? ui.taxYear : years[0];
+
+    var exp = state.expenses.filter(function (e) { return (e.date || '').slice(0, 4) === year; });
+    var inc = state.income.filter(function (e) { return (e.date || '').slice(0, 4) === year; });
+    var withShot = exp.filter(function (e) { return receiptsFor(e.id).length > 0; });
+    var missing = exp.filter(function (e) { return receiptsFor(e.id).length === 0; });
+    var spent = sum(exp, function (e) { return e.amount; });
+    var proven = sum(withShot, function (e) { return e.amount; });
+    var pct = spent ? Math.round((proven / spent) * 100) : 0;
+
+    var h = '<div class="section-title">Taxes</div><div class="card">';
+
+    h += '<div class="row" style="margin-bottom:14px">' +
+      years.map(function (y) {
+        return '<button class="chip" data-act="tax-year" data-id="' + esc(y) + '" aria-pressed="' +
+          (y === year ? 'true' : 'false') + '">' + esc(y) + '</button>';
+      }).join('') +
+      '<span class="spacer"></span>' +
+      '<button class="btn btn-sm" data-act="export-tax" data-id="' + esc(year) + '">Export ' + esc(year) + ' summary</button>' +
+      '</div>';
+
+    h += '<div class="grid grid-4" style="margin-bottom:14px">' +
+      tile('Deductible', money0(spent), plural(exp.length, 'receipt', 'receipts') + ' logged') +
+      tile('Income', money0(sum(inc, function (e) { return e.amount; })), plural(inc.length, 'payment', 'payments')) +
+      tile('With a photo', pct + '%', money0(proven) + ' of ' + money0(spent),
+        pct === 100 ? 'pos' : (pct < 50 ? 'neg' : '')) +
+      tile('No photo', String(missing.length), missing.length ? 'worth ' + money0(spent - proven) : 'all covered',
+        missing.length ? 'neg' : 'pos') +
+      '</div>';
+
+    var cats = byCategory(exp, 'cat');
+    if (cats.length) {
+      h += '<div class="table-wrap"><table class="stack"><thead><tr><th>Category</th>' +
+        '<th class="num">Spent</th><th class="num">Receipts</th><th class="num">With photo</th></tr></thead><tbody>';
+      cats.forEach(function (c) {
+        var rows = exp.filter(function (e) { return (e.cat || 'Other') === c.label; });
+        var shot = rows.filter(function (e) { return receiptsFor(e.id).length > 0; }).length;
+        h += '<tr><td data-label="Category">' + esc(c.label) + '</td>' +
+          '<td class="num" data-label="Spent">' + money0(c.value) + '</td>' +
+          '<td class="num" data-label="Receipts">' + rows.length + '</td>' +
+          '<td class="num ' + (shot === rows.length ? 'pos' : '') + '" data-label="With photo">' +
+          shot + ' of ' + rows.length + '</td></tr>';
+      });
+      h += '</tbody></table></div>';
+    }
+
+    if (missing.length) {
+      h += '<div class="subhead">Missing a photo</div>';
+      missing.slice(0, 10).forEach(function (e) {
+        h += '<div class="file">' +
+          '<div class="song-grow"><div class="file-name">' + esc(e.payee || 'No name') + '</div>' +
+          '<div class="file-path">' + esc(e.date) + ' · ' + esc(e.cat) + '</div></div>' +
+          '<span class="file-size">' + money(e.amount) + '</span>' +
+          '<button class="btn btn-sm btn-primary" data-act="receipts" data-id="' + esc(e.id) + '">Add photo</button>' +
+          '</div>';
+      });
+      if (missing.length > 10) h += '<div class="hint" style="margin-top:8px">…and ' + (missing.length - 10) + ' more.</div>';
+    }
+
+    return h + '</div>';
+  }
+
+  /* A CSV rather than a PDF, because a CSV opens in whatever your accountant
+     already uses and needs no library to produce. The photos themselves are
+     already files in the receipts folder — this is the index to them. */
+  function exportTaxYear(year) {
+    var rows = [['Date', 'Payee', 'Category', 'Release', 'Song', 'Amount', 'Receipt photo']];
+    state.expenses.filter(function (e) { return (e.date || '').slice(0, 4) === year; })
+      .sort(function (a, b) { return a.date < b.date ? -1 : 1; })
+      .forEach(function (e) {
+        var shots = receiptsFor(e.id);
+        rows.push([e.date, e.payee, e.cat,
+          e.releaseId ? releaseTitle(e.releaseId) : '',
+          e.songId ? songTitle(e.songId) : '',
+          String(num(e.amount).toFixed(2)),
+          shots.length ? shots.map(function (r) { return r.store === 'disk' ? r.path : r.name + ' (in app)'; }).join('; ') : 'MISSING']);
+      });
+
+    var csv = rows.map(function (r) {
+      return r.map(function (c) {
+        var v = String(c == null ? '' : c);
+        return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+      }).join(',');
+    }).join('\r\n');
+
+    var blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'remix-taxes-' + year + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    toast('Exported ' + year + ' to your downloads.');
+  }
 
   function viewMoney() {
     var spent = totalSpent(), earned = totalEarned(), net = earned - spent;
@@ -1580,6 +2240,9 @@
         '<div class="card">' + donut(cats, money0(spent), 'spent') + '</div>';
     }
 
+    /* --- taxes --- */
+    h += taxSection();
+
     /* --- ledger --- */
     h += '<div class="section-title">The ledger</div>';
 
@@ -1605,7 +2268,12 @@
           e.releaseId, row.kind, e.id, 'releaseId', '—') + '</td>' +
         '<td data-label="Amount"><input class="inp num" data-kind="' + row.kind + '" data-id="' + esc(e.id) +
         '" data-field="amount" value="' + (e.amount || '') + '"></td>' +
-        '<td><button class="btn-icon" data-act="del-entry" data-kind="' + row.kind + '" data-id="' + esc(e.id) +
+        '<td class="td-act">' +
+        (isExp ? '<button class="btn-shot' + (receiptsFor(e.id).length ? ' has' : '') +
+          '" data-act="receipts" data-id="' + esc(e.id) + '" title="Receipt photos" aria-label="Receipt photos">' +
+          CAMERA_ICON + (receiptsFor(e.id).length > 1 ? '<b>' + receiptsFor(e.id).length + '</b>' : '') +
+          '</button>' : '') +
+        '<button class="btn-icon" data-act="del-entry" data-kind="' + row.kind + '" data-id="' + esc(e.id) +
         '" title="Delete" aria-label="Delete">&#10005;</button></td>' +
         '</tr>';
     });
@@ -1649,7 +2317,12 @@
     }
 
     var stateLine, dot;
-    if (vault.scanning) { dot = 'dot-warn'; stateLine = 'Reading… ' + vault.counted + ' files so far'; }
+    if (vault.scanning) {
+      dot = 'dot-warn';
+      stateLine = vault.phase === 'reading'
+        ? 'Reading details… ' + vault.counted + ' of ' + vault.total
+        : 'Listing… ' + vault.counted + ' files so far';
+    }
     else if (vault.perm !== 'granted') { dot = 'dot-warn'; stateLine = 'Linked, but this browser session needs permission again'; }
     else if (vault.error) { dot = 'dot-off'; stateLine = 'Could not read it'; }
     else { dot = 'dot-on'; stateLine = plural(vault.files.length, 'file', 'files') + ' visible'; }
@@ -1702,10 +2375,64 @@
     return h + '</div>';
   }
 
+  function receiptsCard() {
+    var h = '<div class="card"><h2>Receipts folder</h2>';
+    var n = state.receipts.length;
+    var inApp = state.receipts.filter(function (r) { return r.store === 'app'; }).length;
+
+    if (!vault.supported) {
+      h += '<p class="sub">Receipt photos are being kept inside the app and travel in your backup export. ' +
+        'Writing them to a folder as real files needs Chrome or Edge over ' +
+        '<span class="mono">http://localhost</span>.</p>';
+      h += '<div class="hint">' + plural(n, 'photo', 'photos') + ' stored.</div>';
+      return h + '</div>';
+    }
+
+    h += '<p class="sub">This is the <b>only</b> folder Remix ever writes to. Photos land in ' +
+      '<span class="mono">&lt;folder&gt;/&lt;year&gt;/&lt;release&gt;/</span> as real JPEGs — files that outlive this ' +
+      'browser and that an accountant can open. Your music folder is opened read-only and is unaffected by this.</p>';
+
+    if (!receipts.handle) {
+      h += '<button class="btn btn-primary" data-act="link-receipts">Choose receipts folder…</button>';
+      if (inApp) {
+        h += '<div class="note" style="margin-top:12px"><div>' + plural(inApp, 'photo is', 'photos are') +
+          ' currently stored inside the app. They stay readable, and they are included in your backup export — ' +
+          'but clearing site data would take them. Linking a folder writes new photos to disk.</div></div>';
+      }
+      return h + '</div>';
+    }
+
+    var dot = receipts.perm === 'granted' ? 'dot-on' : 'dot-warn';
+    h += '<div class="vault-state"><span class="dot ' + dot + '"></span><b>' + esc(receipts.name) + '</b>' +
+      '<span class="hint">' + (receipts.perm === 'granted'
+        ? plural(n, 'photo', 'photos') + ' filed'
+        : 'needs permission again this session') + '</span></div>';
+
+    if (receipts.error) {
+      h += '<div class="note note-warn" style="margin-top:12px"><div><b>Last write failed.</b><br>' +
+        esc(receipts.error) + '</div></div>';
+    }
+
+    h += '<div class="row" style="margin-top:14px">';
+    if (receipts.perm !== 'granted') {
+      h += '<button class="btn btn-primary" data-act="reconnect-receipts">Reconnect folder</button>';
+    }
+    h += '<button class="btn" data-act="link-receipts">Choose a different folder…</button>' +
+      '<button class="btn btn-danger" data-act="forget-receipts">Unlink</button></div>';
+
+    if (inApp) {
+      h += '<div class="hint" style="margin-top:12px">' + plural(inApp, 'older photo is', 'older photos are') +
+        ' still stored inside the app from before this folder was linked. They keep working.</div>';
+    }
+    return h + '</div>';
+  }
+
   function viewSettings() {
     var h = head('Settings');
 
     h += vaultCard();
+
+    h += receiptsCard();
 
     h += '<div class="card"><h2>Who this is</h2>' +
       '<label class="field" style="max-width:340px"><span>Artist or band name</span>' +
@@ -1763,10 +2490,14 @@
 
     d.artist = 'Nell Varga';
 
+    /* Six tracks on the EP exactly, so the sample shows Album Mode switched on
+       rather than describing a screen nobody can reach. */
     var rel = { id: 'rel1', title: 'Low Ceilings', type: 'EP', target: shift(52), budget: 4200,
-                notes: 'Six tracks. Distributor wants masters two weeks before the date.', done: false, created: shift(-90) };
+                notes: 'Six tracks. Distributor wants masters two weeks before the date.',
+                done: false, albumMode: true, created: shift(-90) };
     var rel2 = { id: 'rel2', title: 'Paper Thin', type: 'Single', target: shift(-40), budget: 900,
-                 notes: 'Out already. Made most of it back on sync.', done: true, created: shift(-160) };
+                 notes: 'Out already. Made most of it back on sync.',
+                 done: true, albumMode: false, created: shift(-160) };
     d.releases = [rel, rel2];
 
     var songs = [
@@ -1775,7 +2506,8 @@
       ['s3', 'Static on the Line', 'demo', '128', 'C major', '', 'rel1'],
       ['s4', 'Nothing Doing', 'idea', '', '', '', 'rel1'],
       ['s5', 'Paper Thin', 'released', '86', 'D minor', 'prod. Kite', 'rel2'],
-      ['s6', 'Second Winter', 'mastering', '74', 'G minor', 'Ruiz mixing', 'rel1']
+      ['s6', 'Second Winter', 'mastering', '74', 'G minor', 'Ruiz mixing', 'rel1'],
+      ['s7', 'Halfway Home', 'tracking', '98', 'B flat', 'horns on Thursday', 'rel1']
     ];
     songs.forEach(function (s, i) {
       d.songs.push({ id: s[0], title: s[1], status: s[2], bpm: s[3], key: s[4], collab: s[5],
@@ -1871,6 +2603,12 @@
   function closeModal() {
     modalEl.hidden = true;
     modalEl.innerHTML = '';
+    ui.searchSong = '';
+    ui.receiptFor = '';
+    /* Every thumbnail in that dialog pinned a decoded image in memory. A few
+       dozen receipts is tens of megabytes to leave lying around. */
+    modalURLs.forEach(function (u) { URL.revokeObjectURL(u); });
+    modalURLs = [];
   }
 
   var toastTimer = null;
@@ -1880,6 +2618,186 @@
     el.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { el.hidden = true; }, 3800);
+  }
+
+  /* ---------- file search ----------
+
+     The title matcher handles the tidy case. This handles the real one: ten
+     thousand files, half of them called bounce_3.wav, and a song whose folder
+     nobody named after it. Attaching by hand writes to fileLinks, which
+     outranks the matcher permanently for that path. */
+
+  var FILE_RESULTS = 60;
+
+  function searchFiles(q) {
+    var sq = squash(q);
+    if (!sq) {
+      /* No query: the most recently touched files, because the thing you are
+         looking for is usually the thing you just bounced. */
+      return vault.files.slice().sort(function (a, b) { return b.mtime - a.mtime; }).slice(0, FILE_RESULTS);
+    }
+    var hits = [];
+    for (var i = 0; i < vault.files.length && hits.length < FILE_RESULTS; i++) {
+      if (vault.files[i].sq.indexOf(sq) >= 0) hits.push(vault.files[i]);
+    }
+    return hits;
+  }
+
+  function fileSearchResults(songId, q) {
+    var rows = searchFiles(q);
+    if (!rows.length) return '<div class="empty">Nothing matches that.</div>';
+
+    var total = squash(q)
+      ? vault.files.filter(function (f) { return f.sq.indexOf(squash(q)) >= 0; }).length
+      : vault.files.length;
+
+    var h = '';
+    rows.forEach(function (f) {
+      var owner = songForFile(f);
+      var mine = owner === songId;
+      h += '<div class="file">' +
+        '<span class="kind kind-' + esc(f.kind) + '">' + esc(f.kind) + '</span>' +
+        '<div class="song-grow">' +
+        '<div class="file-name">' + esc(f.name) + '</div>' +
+        '<div class="file-path">' + esc(f.path) +
+        (owner && !mine ? ' · <b>' + esc(songTitle(owner)) + '</b>' : '') + '</div>' +
+        '<div data-player="' + esc(f.path) + '"></div>' +
+        '</div>' +
+        '<span class="file-size">' + esc(fmtSize(f.size)) + '</span>' +
+        (f.audio ? '<button class="btn btn-sm" data-act="play" data-path="' + esc(f.path) + '" title="Play">' + PLAY_ICON + '</button>' : '') +
+        '<button class="btn btn-sm' + (mine ? '' : ' btn-primary') + '" data-act="' +
+        (mine ? 'detach-file' : 'attach-file') + '" data-path="' + esc(f.path) + '" data-id="' + esc(songId) + '">' +
+        (mine ? 'Detach' : 'Attach') + '</button>' +
+        '</div>';
+    });
+
+    if (total > rows.length) {
+      h += '<div class="hint" style="margin-top:10px">Showing ' + rows.length + ' of ' + total +
+        ' matches. Narrow the search to see the rest.</div>';
+    }
+    return h;
+  }
+
+  function openFileSearch(songId) {
+    var s = songById(songId);
+    if (!s) return;
+    ui.searchSong = songId;
+    showModal('<h2>Find files for &ldquo;' + esc(s.title || 'Untitled') + '&rdquo;</h2>' +
+      '<p class="sub">Searching ' + plural(vault.files.length, 'file', 'files') + ' in ' + esc(vault.name) +
+      '. Attaching a file overrides the title matcher for that file, permanently.</p>' +
+      '<input class="inp bordered" id="file-q" placeholder="Search filenames and folders…" autocomplete="off">' +
+      '<div id="file-results" style="margin-top:12px">' + fileSearchResults(songId, '') + '</div>' +
+      '<div class="row row-end" style="margin-top:16px">' +
+      '<button class="btn" data-act="close-modal">Done</button></div>');
+    var q = document.getElementById('file-q');
+    if (q) q.focus();
+  }
+
+  function refreshFileResults() {
+    var box = document.getElementById('file-results');
+    if (!box || !ui.searchSong) return;
+    var q = document.getElementById('file-q');
+    box.innerHTML = fileSearchResults(ui.searchSong, q ? q.value : '');
+  }
+
+  /* ---------- receipt photos ---------- */
+
+  var modalURLs = [];
+
+  function receiptModal(expenseId) {
+    var exp = state.expenses.filter(function (x) { return x.id === expenseId; })[0];
+    if (!exp) return '';
+    var rows = receiptsFor(expenseId);
+
+    var where = receipts.handle
+      ? (receipts.perm === 'granted'
+        ? 'Photos are written into <b>' + esc(receipts.name) + '</b> as real JPEGs.'
+        : 'Your receipts folder needs permission again this session — until then photos are kept in the app.')
+      : 'No receipts folder linked, so photos are kept inside the app and travel in your backup export. ' +
+        'Linking a folder in Settings writes them to disk instead.';
+
+    var h = '<h2>Receipts — ' + esc(exp.payee || 'this expense') + '</h2>' +
+      '<p class="sub">' + esc(exp.date) + ' · ' + money(exp.amount) + ' · ' + esc(exp.cat) +
+      (exp.releaseId ? ' · ' + esc(releaseTitle(exp.releaseId)) : '') + '</p>' +
+      '<div class="note"><div>' + where + '</div></div>';
+
+    if (!rows.length) {
+      h += '<div class="empty">No photo attached yet.</div>';
+    } else {
+      h += '<div class="shots">';
+      rows.forEach(function (r) {
+        h += '<div class="shot">' +
+          '<div class="shot-img" data-shot="' + esc(r.id) + '"><span class="hint">loading…</span></div>' +
+          '<div class="shot-meta">' +
+          '<span class="song-grow">' + esc(r.name) + '</span>' +
+          '<span class="kind kind-' + (r.store === 'disk' ? 'master' : '') + '">' +
+          (r.store === 'disk' ? 'on disk' : 'in app') + '</span>' +
+          '</div>' +
+          '<div class="row row-end">' +
+          '<span class="hint">' + esc(fmtSize(r.size)) + '</span><span class="spacer"></span>' +
+          '<button class="btn btn-sm" data-act="open-shot" data-id="' + esc(r.id) + '">Full size</button>' +
+          '<button class="btn btn-sm btn-danger" data-act="del-shot" data-id="' + esc(r.id) + '">Remove</button>' +
+          '</div></div>';
+      });
+      h += '</div>';
+    }
+
+    h += '<div class="row row-end" style="margin-top:16px">' +
+      '<button class="btn btn-primary" data-act="add-shot" data-id="' + esc(expenseId) + '">Add photo…</button>' +
+      '<button class="btn" data-act="close-modal">Done</button></div>';
+    return h;
+  }
+
+  function openReceipts(expenseId) {
+    ui.receiptFor = expenseId;
+    showModal(receiptModal(expenseId));
+    paintShots(expenseId);
+  }
+
+  /* Thumbnails resolve after the modal is already on screen — a receipt is
+     either a disk read or an IndexedDB fetch, and blocking the dialog on a
+     dozen of them would make the whole thing feel broken. */
+  function paintShots(expenseId) {
+    receiptsFor(expenseId).forEach(function (r) {
+      receiptBlob(r).then(function (blob) {
+        var slot = document.querySelector('[data-shot="' + r.id + '"]');
+        if (!slot) return;
+        if (!blob) { slot.innerHTML = '<span class="hint">missing — the file may have moved</span>'; return; }
+        var url = URL.createObjectURL(blob);
+        modalURLs.push(url);
+        slot.innerHTML = '<img src="' + esc(url) + '" alt="' + esc(r.name) + '">';
+      }).catch(function () {
+        var slot = document.querySelector('[data-shot="' + r.id + '"]');
+        if (slot) slot.innerHTML = '<span class="hint">could not be read</span>';
+      });
+    });
+  }
+
+  function pickReceiptPhoto(expenseId) {
+    var inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = 'image/*';
+    inp.multiple = true;
+    /* On a phone this offers the camera directly, which is where a receipt
+       usually is at the moment you want to file it. */
+    inp.setAttribute('capture', 'environment');
+    inp.addEventListener('change', async function () {
+      var files = [].slice.call(inp.files || []);
+      if (!files.length) return;
+      for (var i = 0; i < files.length; i++) await addReceipt(expenseId, files[i]);
+      if (ui.receiptFor === expenseId) { showModal(receiptModal(expenseId)); paintShots(expenseId); }
+    });
+    inp.click();
+  }
+
+  async function openFullSize(id) {
+    var rec = state.receipts.filter(function (r) { return r.id === id; })[0];
+    if (!rec) return;
+    var blob = await receiptBlob(rec);
+    if (!blob) { toast('That photo could not be found.'); return; }
+    var url = URL.createObjectURL(blob);
+    modalURLs.push(url);
+    window.open(url, '_blank');
   }
 
   /* ---------- backup ---------- */
@@ -2178,6 +3096,57 @@
       render();
     }
 
+    else if (act === 'find-files') openFileSearch(id);
+    else if (act === 'attach-file' || act === 'detach-file') {
+      var p = btn.getAttribute('data-path');
+      /* An empty string is not the same as absent: absent hands the file back
+         to the title matcher, empty pins it to nobody. Detaching has to mean
+         the second, or the matcher would immediately re-claim it. */
+      state.fileLinks[p] = act === 'attach-file' ? id : '';
+      save();
+      refreshFileResults();
+      render();
+    }
+
+    else if (act === 'receipts') openReceipts(id);
+    else if (act === 'add-shot') pickReceiptPhoto(id);
+    else if (act === 'open-shot') openFullSize(id);
+    else if (act === 'del-shot') {
+      var forExp = ui.receiptFor;
+      removeReceipt(id).then(function () {
+        if (forExp && ui.receiptFor === forExp) { showModal(receiptModal(forExp)); paintShots(forExp); }
+      });
+    }
+    else if (act === 'link-receipts') linkReceiptsFolder();
+    else if (act === 'reconnect-receipts') reconnectReceipts();
+    else if (act === 'forget-receipts') forgetReceiptsFolder();
+
+    else if (act === 'tax-year') { ui.taxYear = id; render(); }
+    else if (act === 'export-tax') exportTaxYear(id);
+
+    else if (act === 'toggle-album') {
+      var ar = releaseById(id);
+      if (!ar) return;
+      if (!ar.albumMode && !canAlbumMode(ar)) {
+        btn.checked = false;
+        toast('Album Mode needs ' + ALBUM_MIN_TRACKS + ' tracks on the release.');
+        return;
+      }
+      /* One board at a time. Two records both claiming to be "the" focus is
+         the opposite of what this mode is for. */
+      if (!ar.albumMode) {
+        state.releases.forEach(function (o) { if (o.id !== ar.id) o.albumMode = false; });
+      }
+      ar.albumMode = !ar.albumMode;
+      commit();
+      toast(ar.albumMode ? 'Album Mode on. The board is at the top of Studio.' : 'Album Mode off.');
+    }
+    else if (act === 'open-release') {
+      ui.view = 'releases';
+      ui.openReleases[id] = 1;
+      render();
+    }
+
     else if (act === 'play') playFile(btn.getAttribute('data-path'));
     else if (act === 'link-vault') linkVault();
     else if (act === 'rescan-vault') scanVault(false);
@@ -2390,6 +3359,11 @@
   modalEl.addEventListener('click', function (e) {
     if (e.target === modalEl) { pendingImport = null; closeModal(); return; }
     onClick(e);
+  });
+  /* The file search filters as you type, and must not go through render() —
+     that rebuilds the view behind the dialog, not the dialog. */
+  modalEl.addEventListener('input', function (e) {
+    if (e.target.id === 'file-q') refreshFileResults();
   });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && !modalEl.hidden) { pendingImport = null; closeModal(); }

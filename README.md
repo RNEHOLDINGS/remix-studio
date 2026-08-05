@@ -43,10 +43,75 @@ else, so anything needing `npm` or `pip` was off the table from the start.
 | **Songs** | The catalog. Each song carries a stage, key, tempo, collaborators, notes, lyrics, its tasks, and its files. |
 | **Tasks** | Everything to do, bucketed by how late it is rather than sorted into one flat list. |
 | **Releases** | Singles, EPs, albums, beat tapes. Each one has a budget, a target date, and the songs attached to it. |
-| **Money** | Money out and money in, per release and all-time. |
+| **Money** | Money out and money in, per release and all-time, plus receipts and a tax year view. |
 
 Songs move through seven stages — *idea, demo, tracking, mixing, mastering, released, shelved* —
 and the pipeline strip on Studio is a count of each. Click a stage to filter the catalog to it.
+
+---
+
+## Album Mode
+
+A record is a different job from a song. Six tracks all sitting at "demo" is not 60% of an album —
+it is one decision made six times and nothing finished. Album Mode answers one question loudly:
+*what is the single thing that moves this record closest to done today.*
+
+Switch it on from a release's detail panel. It **unlocks at six tracks**, because below that the
+answer is obvious and a board is just decoration. One record at a time — turning it on elsewhere
+turns it off here, since two competing "focus" screens is the opposite of focus.
+
+The board then sits at the top of Studio:
+
+- **Completion**, weighted by stage rather than counting finished tracks. The weights are not evenly
+  spaced: tracking is the long middle (`0.45`), and mastering → released is an upload, not a month
+  (`0.9` → `1`). Shelved tracks count neither toward the six nor against the percentage.
+- **The next objective** — exactly one, never a list. Something genuinely late beats something
+  merely next; an unstarted track beats a nearly-finished one; an upload beats both once the work
+  is done.
+- **The track map**, six dots per song, so the whole record reads at a glance.
+- **Milestones** that unlock — every track demoed, half of it tracked, first master back, budget
+  held, shipped.
+
+Tasks gains an "Only \<album\>" filter while it is on.
+
+---
+
+## Receipts and taxes
+
+Attach invoice photos to any expense — the camera button on each ledger row. They go one of two
+places, in this order:
+
+1. **A receipts folder you linked**, written as real JPEGs into `<folder>/<year>/<release>/`. Files
+   that outlive this browser profile and that an accountant can open.
+2. **Failing that, inside the app**, where they ride along in the JSON backup export.
+
+This receipts folder is the **only** folder Remix ever writes to. The music vault is opened
+read-only and is entirely unaffected — separate handle, separate permission, and write access to
+one grants nothing over the other.
+
+Photos are downscaled to a 1800px long edge at JPEG quality 0.82 before storing. A phone camera
+produces a 4 MB wall of pixels for a piece of paper; receipts need to be legible, not archival, and
+the difference across a few hundred of them decides whether the backup file is still openable.
+
+The **Taxes** section in Money answers the question the tiles do not: not "what did I spend" but
+"which of it can I actually prove". Pick a year, and it shows deductible totals by category, how
+much of the spend has a photo behind it, and a list of what is still missing one. *Export summary*
+gives you a CSV indexed to the photo paths.
+
+---
+
+## Finding files in a big folder
+
+The title matcher handles the tidy case. For the real one — ten thousand files, half of them called
+`bounce_3.wav` — open a song and hit **Search the folder…**. Type any part of a filename or path,
+attach what belongs to the song.
+
+An attachment is permanent for that path: it overrides the matcher, and detaching pins the file to
+*nobody* rather than handing it straight back to be re-claimed.
+
+The scan itself lists names first and then reads file metadata 24 at a time, because doing that
+one-at-a-time inside the directory walk is what made a real stem library take minutes. It stops at
+20,000 files or 8 levels deep, and says so when it does.
 
 ---
 
@@ -81,7 +146,9 @@ and 8 levels deep, and says so when it does.
 | What | Where | Survives |
 | --- | --- | --- |
 | Songs, tasks, releases, money | `localStorage`, key `remix.v1` | until you clear site data |
-| Which folder is linked | IndexedDB (`remix-vault`) | until you clear site data |
+| Which folders are linked | IndexedDB (`remix-vault`, store `handles`) | until you clear site data |
+| Receipt photos, folder linked | your receipts folder, as JPEGs | anything — they are just files |
+| Receipt photos, no folder | IndexedDB (`remix-vault`, store `blobs`) | until you clear site data |
 | Your audio | the folder it was already in | Remix cannot touch it |
 
 **Clearing this browser's site data erases the catalog.** Export a backup from Settings now and
@@ -126,25 +193,52 @@ seed.html       loads the sample catalog, for screenshots
 
 There is no test runner on this machine, so the harness is a page and a browser.
 `selftest.html` builds the same shell `index.html` does, loads `app.js`, and drives it the way a
-person would — clicking nav tabs, filling forms, toggling checkboxes — then asserts on what
-actually rendered. Edge runs it headless and prints the results:
+person would — clicking nav tabs, filling forms, toggling checkboxes, attaching a photo — then
+asserts on what actually rendered. 110 assertions at last count.
+
+It has to run in **two passes**, and the reason matters:
 
 ```powershell
 # with serve.ps1 already running
 $edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-& $edge --headless=new --disable-gpu --virtual-time-budget=6000 `
-        --user-data-dir="$env:TEMP\remix-test" `
-        --dump-dom "http://localhost:8124/selftest.html"
+$prof = "$env:TEMP\remix-test"
+
+# Pass one: real time. Runs the suite, parks the report in localStorage,
+# then closes itself -- so wait for the exit rather than guessing a sleep.
+$p = Start-Process -PassThru $edge -ArgumentList '--headless=new','--disable-gpu',
+     "--user-data-dir=$prof",'http://localhost:8124/selftest.html'
+if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force }
+
+# Pass two: read the report back out of the same profile.
+& $edge --headless=new --disable-gpu --user-data-dir="$prof" --virtual-time-budget=5000 `
+        --dump-dom "http://localhost:8124/selftest.html?read=1"
 ```
 
 Look for `=== ALL PASS ===` near the top of the dumped DOM.
 
-Two things it has already caught, both worth knowing about:
+**Why two passes.** The obvious one-liner — `--dump-dom --virtual-time-budget=15000` — reports
+false failures on anything touching receipts. Chromium's virtual clock fast-forwards timers but
+never schedules IndexedDB's backend callbacks, so a transaction simply never completes and the
+`await` inside `addReceipt` hangs with no error and no rejection. Canvas and image decoding are
+unaffected, which makes it look like a storage bug in the app when it is an artifact of the flag.
+Pass one therefore runs in real time; since `--dump-dom` fires at the load event, long before the
+suite finishes, pass two exists purely to read the result back.
+
+**Why the page closes itself.** Force-killing Chromium can discard a `localStorage` write that has
+not been flushed yet. That loses the entire report and is indistinguishable from the suite hanging —
+it cost a debugging round exactly once. The suite calls `window.close()` after writing, which
+flushes cleanly and gives the runner a real exit to wait on.
+
+Four things the harness has already caught:
 
 - **The by-release table has to reconcile with the tiles above it.** Unassigned spend got its own
   row; unassigned income did not, so the footer total quietly disagreed with the Net tile.
 - **`.inp` is `width: 100%`,** which inside a flex row means "take the whole line" — a row of four
   dropdowns rendered as four stacked rows. That is what `.inp-fit` exists to undo.
+- **`.td-act` was used before it existed** — a class carried over from Cense with no matching rule,
+  so the ledger's trailing buttons did not align.
+- Expanded cards accumulate in `ui.openSongs` / `ui.openReleases`, so `.song.open` matches whichever
+  was opened *first*. Tests address cards by title for this reason, and so should any future one.
 
 For screenshots, `seed.html` loads the sample catalog into a profile and takes a `#hash` for which
 tab to open, so `--screenshot` can capture a populated view:

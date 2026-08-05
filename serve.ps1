@@ -36,6 +36,11 @@ $types = @{
 
 try {
   while ($true) {
+   # One connection must never take the server down with it. A browser that
+   # hangs up mid-request -- which headless Chromium does constantly, and which
+   # every prefetch and favicon probe can do -- used to throw straight past the
+   # accept loop into the finally block and stop the server silently.
+   try {
     $client = $listener.AcceptTcpClient()
     $stream = $client.GetStream()
     $reader = [System.IO.StreamReader]::new($stream)
@@ -71,6 +76,10 @@ try {
     $stream.Write($bytes, 0, $bytes.Length)
     $stream.Flush()
     $client.Close()
+   } catch {
+    Write-Host "  dropped a connection: $($_.Exception.Message)" -ForegroundColor DarkGray
+    try { if ($client) { $client.Close() } } catch {}
+   }
   }
 } finally {
   $listener.Stop()
