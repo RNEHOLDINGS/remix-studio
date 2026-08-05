@@ -66,19 +66,28 @@ Export a backup from Settings now and then. It is a plain JSON file — songs, t
 money, no audio.</p>
 
 <h2>Running it</h2>
-<p>Double-click <span class="mono">index.html</span> and it works. Songs, tasks, releases and money
-all behave normally.</p>
-<p>Linking your music folder needs one extra step, and it is the browser's rule rather than a
-choice Remix made: folder access is only handed out on a secure address, and a
-<span class="mono">file://</span> page is not one. Run <span class="mono">serve.ps1</span> from this
-folder and open <span class="mono">http://localhost:8124</span> — that <i>is</i> a secure address
-as far as the browser is concerned, and the picker appears.</p>
+<p>If you are reading this at
+<span class="mono">rneholdings.github.io/remix-studio</span>, there is nothing to set up — that is
+served over HTTPS, which is the one thing folder linking needs, so everything works already.</p>
+<p>Running it off your own disk, the rule to know is the browser's rather than one Remix made:
+folder access is only handed out on a secure address, and a <span class="mono">file://</span> page
+is not one. So double-clicking <span class="mono">index.html</span> gives you songs, tasks,
+releases and money, but no folder. Run <span class="mono">serve.ps1</span> and open
+<span class="mono">http://localhost:8124</span> instead — that <i>is</i> a secure address as far as
+the browser is concerned, and the picker appears.</p>
 <p>Folder linking is Chromium-only for now, so Chrome or Edge. Everything else works in any browser.</p>
 
 <h2>Installing it</h2>
-<p>Served over localhost, Chrome and Edge will offer to install Remix as a real app — its own
-window, its own taskbar icon, no address bar, and it opens with no connection at all. Nothing about
-where the data lives changes.</p>
+<p>On any secure address — the hosted link or localhost — Chrome and Edge will offer to install
+Remix as a real app: its own window, its own taskbar icon, no address bar, and it opens with no
+connection at all. Nothing about where the data lives changes.</p>
+
+<h2>Does hosting it make it less private?</h2>
+<p>No. The page is static and there is no backend to receive anything — the server hands over the
+same few files to everyone and learns nothing about what you do with them. Your catalog lives in
+your browser's storage; your audio lives in the folder you pointed at. Neither is uploaded, because
+there is nowhere to upload them to. After the first visit the service worker has cached the app, so
+it runs with the network off entirely.</p>
 
 <h2>Keyboard</h2>
 <ul>

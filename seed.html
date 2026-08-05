@@ -22,7 +22,24 @@
 <script>
   /* Seeds the sample catalog into this profile's localStorage so the real
      index.html can be screenshotted with content in it. The hash picks a tab,
-     since the shell here is identical to index.html's. */
+     since the shell here is identical to index.html's.
+
+     Localhost only. Entering the demo parks your real catalog rather than
+     destroying it, so this is milder than selftest.html — but a published
+     page that silently swaps someone's catalog for a fictional artist's is
+     still not a page worth shipping live. */
+  var local = location.hostname === 'localhost' ||
+              location.hostname === '127.0.0.1' ||
+              location.hostname === '[::1]' ||
+              location.hostname === '';
+  if (!local) {
+    document.getElementById('view').innerHTML =
+      '<div class="card"><h2>Screenshot helper</h2><p class="sub">This page loads sample ' +
+      'data and only runs on localhost, so it has done nothing. ' +
+      '<a href="index.html">Open Remix</a>.</p></div>';
+    throw new Error('seed.html is localhost-only');
+  }
+
   var seedBtn = document.querySelector('[data-act="enter-demo"]');
   if (seedBtn) seedBtn.click();
   var want = location.hash.replace('#', '');

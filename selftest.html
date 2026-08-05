@@ -37,6 +37,24 @@
 <script src="app.js"></script>
 <script>
 (async function () {
+  /* This page wipes localStorage to get a clean slate. That is correct on a
+     dev machine and catastrophic anywhere else — published to a real URL, one
+     stray visit to /selftest.html would destroy the visitor's whole catalog.
+     It refuses to run off localhost, and there is no override. */
+  var local = location.hostname === 'localhost' ||
+              location.hostname === '127.0.0.1' ||
+              location.hostname === '[::1]' ||
+              location.hostname === '';
+  if (!local) {
+    document.getElementById('results').textContent =
+      'The Remix test suite only runs on localhost.\n\n' +
+      'It clears this browser\'s storage to start from a known state, which ' +
+      'would erase a real catalog. Nothing has been touched.\n\n' +
+      'To run it: clone the repo, start serve.ps1, and open ' +
+      'http://localhost:8124/selftest.html';
+    return;
+  }
+
   /* Two-pass mode. IndexedDB transactions never settle under Chromium's
      --virtual-time-budget: the clock fast-forwards but the database backend's
      callbacks are never scheduled, so an await on a write hangs forever. The

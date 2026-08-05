@@ -6,32 +6,44 @@ A private catalog for a working musician: songs, the audio files themselves, tas
 budgeted per release and totalled across a career. It runs entirely on your own machine. There is
 no server, no account, and no upload, because there is nowhere for anything to go.
 
-An RNE Holdings product, and a sibling to [Cense](../My%20budgeting%20app) — same design system,
-same no-server posture, same zero-install stack.
+An RNE Holdings product, and a sibling to [Cense](https://github.com/RNEHOLDINGS/Cense) — same
+design system, same no-server posture, same zero-install stack.
+
+**→ [Open Remix](https://rneholdings.github.io/remix-studio/)**
 
 ---
 
 ## Running it
 
-**The quick way.** Double-click `index.html`. Songs, tasks, releases and money all work.
+**Just open the link above.** That is the whole setup. It is served over HTTPS, which is the one
+thing folder linking needs, so everything works there including linking your music folder. Chrome
+and Edge will offer to install it as a real app, after which it opens in its own window and works
+with no connection at all.
 
-**The full way.** Run the bundled server and open the local address:
+Hosting it does not make it less private. The page is static — there is no backend to receive
+anything. Your catalog stays in your browser's storage and your audio never leaves your disk;
+GitHub serves the same handful of files to everyone and learns nothing about what you do with them.
+
+**Locally, with the folder features.** Clone the repo and run the bundled server:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File serve.ps1
 ```
 
-Then go to <http://localhost:8124>.
+Then go to <http://localhost:8124>. Port 8124, so it can run alongside Cense on 8123.
 
-You need the second one to **link your music folder**, and that is the browser's rule rather than a
-choice Remix made. Folder access is only granted on a secure origin, and a `file://` page is not
-one — `http://localhost` is. Chrome and Edge will also offer to install Remix as a real app once
-it is served this way.
+**Locally, without them.** Double-click `index.html`. Songs, tasks, releases and money all work,
+but folder linking does not — browsers only grant folder access on a secure origin, and a `file://`
+page is not one. `http://localhost` and `https://` both are. That is the browser's rule, not a
+choice Remix made.
 
-Port 8124, so it can run at the same time as Cense on 8123.
+The server is raw PowerShell TCP sockets. That is not for fun — the machine this was built on has
+git and nothing else, so anything needing `npm` or `pip` was off the table from the start.
 
-The server is raw PowerShell TCP sockets. That is not for fun — this machine has git and nothing
-else, so anything needing `npm` or `pip` was off the table from the start.
+> **A note on the two dev pages.** `selftest.html` and `seed.html` are the test harness and a
+> screenshot helper. Nothing links to them, and both refuse to run anywhere but localhost —
+> `selftest.html` clears browser storage to start from a known state, which is correct on a dev
+> machine and rude anywhere else.
 
 ---
 
