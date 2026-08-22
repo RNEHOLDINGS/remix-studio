@@ -12,6 +12,7 @@
   <nav class="nav" id="nav">
     <button class="nav-btn" data-view="studio">Studio</button>
     <button class="nav-btn" data-view="songs">Songs</button>
+    <button class="nav-btn" data-view="notepad">Notepad</button>
     <button class="nav-btn" data-view="tasks">Tasks</button>
     <button class="nav-btn" data-view="releases">Releases</button>
     <button class="nav-btn" data-view="money">Money</button>
@@ -70,6 +71,16 @@
     return;
   }
 
+  /* Passive mode: build the shell, boot app.js against whatever is already in
+     storage, and run no tests. The overflow check loads this into a narrow
+     iframe to get a real phone viewport.
+
+     It deliberately is not seed.html (which would re-enter demo mode and
+     discard the state the suite has built up) and not index.html (which
+     registers a service worker, and a cached app.js is the last thing a test
+     run needs). */
+  if (/[?&]frame=1/.test(location.search)) return;
+
   var out = [];
   var fails = 0;
 
@@ -124,6 +135,27 @@
     if (c && c.className.indexOf('open') >= 0) c.querySelector('.song-head').click();
   }
 
+  /* app.js keeps state and ui inside its IIFE, so the suite reads the same
+     things a user would: persisted storage, and what the page is showing. */
+  /* Dates in this suite must be relative to today, never literals. A
+     hardcoded "2026-08-10" was in the future when it was written and in the
+     past a fortnight later, at which point it sorted ahead of the sample's
+     own overdue task and quietly made "complete a task" tick off the wrong
+     one — surfacing as an unrelated album-objective failure. */
+  function iso(offsetDays) {
+    var d = new Date();
+    d.setDate(d.getDate() + offsetDays);
+    var p = function (n) { return n < 10 ? '0' + n : String(n); };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+
+  function stored() { return JSON.parse(localStorage.getItem('remix.v1')); }
+  function state_songs() { return stored().songs.length; }
+  function ui_view() {
+    var cur = q('[data-view][aria-current="page"]');
+    return cur ? cur.getAttribute('data-view') : '';
+  }
+
   var view = document.getElementById('view');
   var q = function (s) { return document.querySelector(s); };
   var qa = function (s) { return document.querySelectorAll(s); };
@@ -148,7 +180,7 @@
   });
 
   // ---- every view renders ----
-  ['studio', 'songs', 'tasks', 'releases', 'money', 'settings'].forEach(function (v) {
+  ['studio', 'songs', 'notepad', 'tasks', 'releases', 'money', 'settings'].forEach(function (v) {
     t('view ' + v, function () {
       nav(v);
       ok('view ' + v + ' renders', view.innerHTML.length > 300, view.innerHTML.length + ' chars');
@@ -222,7 +254,9 @@
   t('add a task', function () {
     nav('tasks');
     q('#new-task').value = 'Test task';
-    q('#new-task-due').value = '2026-08-10';
+    /* Comfortably in the future, so it never becomes the earliest overdue
+       task and steal the click in "complete a task". */
+    q('#new-task-due').value = iso(5);
     click('[data-act="add-task"]');
     ok('task added', text().indexOf('Test task') >= 0);
   });
@@ -352,36 +386,59 @@
     ok('payee row is above the date row', payee.getBoundingClientRect().top < q('#e-date').getBoundingClientRect().top);
   });
 
-  /* Horizontal scroll on a phone is always a bug. Headless Edge will not open
-     a window narrower than about 477px, so the body is pinned to a real phone
-     width instead and the content measured against that. The media query still
-     fires off the viewport, which is under 600 either way. */
-  t('no horizontal overflow', function () {
-    var PHONE = 390;
-    document.body.style.width = PHONE + 'px';
-    document.body.style.overflowX = 'visible';
-    var worst = [];
+  /* Horizontal scroll on a phone is always a bug.
 
-    ['studio', 'songs', 'tasks', 'releases', 'money', 'settings'].forEach(function (v) {
-      nav(v);
-      var sw = document.body.scrollWidth;
-      if (sw > PHONE + 1) {
-        var offenders = [];
-        [].forEach.call(qa('body *'), function (el) {
-          var r = el.getBoundingClientRect();
-          if (r.right > PHONE + 1) {
-            offenders.push(el.tagName.toLowerCase() +
-              (el.className ? '.' + String(el.className).split(' ')[0] : '') +
-              (el.id ? '#' + el.id : '') + '@' + Math.round(r.left) + '-' + Math.round(r.right));
-          }
-        });
-        worst.push(v + ' w=' + sw + ' [' + offenders.slice(0, 6).join(', ') + ']');
-      }
+     This has to be measured in a genuinely narrow viewport, and the obvious
+     approaches both lie. Setting body.width leaves the viewport wide, so the
+     max-width:600px rules never fire and you measure the desktop layout
+     squeezed into a narrow box. And --window-size cannot help: headless Edge
+     clamps to roughly 492px, so asking for 390 silently gives you 492 and a
+     cropped screenshot that merely looks like overflow.
+
+     An iframe has its own viewport, and media queries inside it key off that.
+     So it is the one way to see the real phone layout here. */
+  await ta('no horizontal overflow on a phone', async function () {
+    var PHONE = 390;
+    var frame = document.createElement('iframe');
+    frame.style.cssText = 'width:' + PHONE + 'px;height:760px;border:0;position:absolute;left:-9999px';
+    frame.src = 'selftest.html?frame=1';
+    document.body.appendChild(frame);
+
+    var ready = await waitFor(function () {
+      return frame.contentDocument &&
+             frame.contentDocument.getElementById('view') &&
+             frame.contentDocument.getElementById('view').innerHTML.length > 200;
+    }, 160);
+    ok('phone-width frame loaded', ready);
+    if (!ready) { frame.remove(); return; }
+
+    var doc = frame.contentDocument;
+    ok('frame really is phone width', frame.contentWindow.innerWidth === PHONE,
+       'viewport ' + frame.contentWindow.innerWidth);
+
+    var worst = [];
+    ['studio', 'songs', 'notepad', 'tasks', 'releases', 'money', 'settings'].forEach(function (v) {
+      var b = doc.querySelector('[data-view="' + v + '"]');
+      if (b) b.click();
+      var sw = doc.documentElement.scrollWidth;
+      if (sw <= PHONE + 1) return;
+      var bad = [];
+      [].forEach.call(doc.querySelectorAll('body *'), function (el) {
+        var r = el.getBoundingClientRect();
+        if (r.right <= PHONE + 1 || r.width <= 0) return;
+        /* Report only the outermost element in a chain — a wide parent drags
+           every child past the edge and buries the actual cause. */
+        var p = el.parentElement;
+        if (p && p.getBoundingClientRect().right > PHONE + 1) return;
+        bad.push(el.tagName.toLowerCase() +
+          (el.className ? '.' + String(el.className).split(' ').join('.') : '') +
+          (el.id ? '#' + el.id : '') + '[' + Math.round(r.left) + '..' + Math.round(r.right) + ']');
+      });
+      worst.push(v + ' w=' + sw + ' ' + (bad.slice(0, 4).join(' ; ') || '(no single offender)'));
     });
 
-    document.body.style.width = '';
-    document.body.style.overflowX = '';
-    ok('no view scrolls sideways at 390px', worst.length === 0, worst.join(' ;; '));
+    frame.remove();
+    ok('no view scrolls sideways at 390px', worst.length === 0, worst.join('  ||  '));
   });
 
   // ---- privacy ----
@@ -392,6 +449,164 @@
     ok('amounts masked', text().indexOf('••••') >= 0 && !before);
     q('#privacyToggle').click();
     ok('amounts back', text().indexOf('••••') < 0);
+  });
+
+  /* This harness rebuilds index.html's shell by hand, so the two drift the
+     moment a tab is added to one and not the other — which is exactly how the
+     notepad tests first failed. Compare them rather than trusting a copy. */
+  await ta('harness shell matches the real app', async function () {
+    var html = await (await fetch('index.html')).text();
+    var real = (html.match(/data-view="[a-z]+"/g) || []).join(',');
+    var mine = [].map.call(qa('[data-view]'), function (el) {
+      return 'data-view="' + el.getAttribute('data-view') + '"';
+    }).join(',');
+    ok('same tabs, same order as index.html', real === mine,
+       'index.html: ' + real + '  |  harness: ' + mine);
+  });
+
+  // ---- notepad ----
+
+  t('notepad lists the sample notes', function () {
+    nav('notepad');
+    ok('three demo notes', qa('.note-card').length === 3, qa('.note-card').length + ' notes');
+    ok('pinned note sorts first', qa('.note-card')[0].className.indexOf('pinned') >= 0,
+       qa('.note-card')[0].className);
+    ok('untitled note falls back to its first line',
+       text().indexOf('title idea: LOW CEILINGS AND HIGH RENT') >= 0);
+    ok('collapsed notes show a peek', qa('.note-peek').length > 0);
+  });
+
+  t('capture a note', function () {
+    nav('notepad');
+    q('#new-note-title').value = 'Test scrap';
+    q('#new-note-body').value = 'one line\ntwo line';
+    click('[data-act="add-note"]');
+    ok('note added', text().indexOf('Test scrap') >= 0);
+    ok('four notes now', qa('.note-card').length === 4, qa('.note-card').length + ' notes');
+    ok('capture box cleared', q('#new-note-title').value === '' && q('#new-note-body').value === '');
+  });
+
+  t('a blank note is refused', function () {
+    nav('notepad');
+    var before = qa('.note-card').length;
+    q('#new-note-body').value = '   \n  ';
+    click('[data-act="add-note"]');
+    ok('whitespace does not make a note', qa('.note-card').length === before,
+       qa('.note-card').length + ' vs ' + before);
+    q('#new-note-body').value = '';
+  });
+
+  /* The important one. Typing must persist without a re-render, because a
+     re-render mid-word throws the caret to the end of the textarea. */
+  await ta('typing autosaves without losing the caret', async function () {
+    nav('notepad');
+    var head = null;
+    [].forEach.call(qa('.note-card'), function (el) {
+      if (el.textContent.indexOf('Test scrap') >= 0) head = el.querySelector('[data-act="toggle-note"]');
+    });
+    head.click();
+
+    var ta2 = q('[data-nfield="body"]');
+    ok('editor opened', !!ta2);
+    var id = ta2.getAttribute('data-note');
+
+    ta2.value = 'the line goes dead\nbut the light stays on\nthird line here';
+    ta2.focus();
+    ta2.setSelectionRange(5, 5);
+    ta2.dispatchEvent(new Event('input', { bubbles: true }));
+
+    /* Same element, same caret: proof nothing re-rendered underneath. */
+    var after = q('[data-nfield="body"]');
+    ok('textarea was not replaced', after === ta2);
+    ok('caret held', after.selectionStart === 5, 'caret at ' + after.selectionStart);
+    ok('counter updated live', q('[data-nstat="' + id + '"]').textContent.indexOf('3 lines') >= 0,
+       q('[data-nstat="' + id + '"]').textContent);
+
+    var saved = await waitFor(function () {
+      var st = JSON.parse(localStorage.getItem('remix.v1'));
+      var n = st.notes.filter(function (x) { return x.id === id; })[0];
+      return n && n.body.indexOf('the light stays on') >= 0;
+    });
+    ok('debounced write reached storage', saved);
+  });
+
+  t('pin reorders', function () {
+    nav('notepad');
+    var target = null;
+    [].forEach.call(qa('.note-card'), function (el) {
+      if (el.textContent.indexOf('Test scrap') >= 0) target = el;
+    });
+    target.querySelector('[data-act="pin-note"]').click();
+    ok('pinned note moved to the top',
+       qa('.note-card')[0].textContent.indexOf('Test scrap') >= 0,
+       qa('.note-card')[0].textContent.slice(0, 40));
+  });
+
+  t('search the writing', function () {
+    nav('notepad');
+    var s = q('#note-q');
+    ok('search appears past four notes', !!s);
+    s.value = 'shoebox';
+    s.dispatchEvent(new Event('input', { bubbles: true }));
+    ok('body text is searchable, not just titles', qa('.note-card').length === 1,
+       qa('.note-card').length + ' notes');
+    var s2 = q('#note-q');
+    s2.value = '';
+    s2.dispatchEvent(new Event('input', { bubbles: true }));
+    ok('search clears', qa('.note-card').length === 4, qa('.note-card').length + ' notes');
+  });
+
+  /* Converting MOVES the writing. A copy would leave two lyrics drifting
+     apart with no way to tell which one was sung. */
+  t('turn a note into a song', function () {
+    nav('notepad');
+    var songsBefore = state_songs();
+    var target = null;
+    [].forEach.call(qa('.note-card'), function (el) {
+      if (el.textContent.indexOf('Test scrap') >= 0) target = el;
+    });
+    if (target.className.indexOf('open') < 0) target.querySelector('[data-act="toggle-note"]').click();
+
+    var again = null;
+    [].forEach.call(qa('.note-card'), function (el) {
+      if (el.textContent.indexOf('Test scrap') >= 0) again = el;
+    });
+    again.querySelector('[data-act="note-to-song"]').click();
+
+    ok('jumped to the new song', ui_view() === 'songs');
+    ok('song created', state_songs() === songsBefore + 1, state_songs() + ' songs');
+
+    var st = JSON.parse(localStorage.getItem('remix.v1'));
+    var made = st.songs.filter(function (x) { return x.title === 'Test scrap'; })[0];
+    ok('titled from the note', !!made);
+    ok('writing moved into lyrics', made && made.lyrics.indexOf('the light stays on') >= 0,
+       made ? made.lyrics.slice(0, 30) : '');
+    ok('starts at idea', made && made.status === 'idea');
+    ok('note is gone, not duplicated',
+       st.notes.filter(function (x) { return x.title === 'Test scrap'; }).length === 0);
+
+    click('[data-act="undo"]');
+    var st2 = JSON.parse(localStorage.getItem('remix.v1'));
+    ok('undo removes the song again', st2.songs.filter(function (x) { return x.title === 'Test scrap'; }).length === 0);
+    ok('undo restores the note', st2.notes.filter(function (x) { return x.title === 'Test scrap'; }).length === 1);
+  });
+
+  t('delete a note and undo', function () {
+    nav('notepad');
+    var before = qa('.note-card').length;
+    var target = null;
+    [].forEach.call(qa('.note-card'), function (el) {
+      if (el.textContent.indexOf('Test scrap') >= 0) target = el;
+    });
+    if (target.className.indexOf('open') < 0) target.querySelector('[data-act="toggle-note"]').click();
+    var again = null;
+    [].forEach.call(qa('.note-card'), function (el) {
+      if (el.textContent.indexOf('Test scrap') >= 0) again = el;
+    });
+    again.querySelector('[data-act="del-note"]').click();
+    ok('note removed', qa('.note-card').length === before - 1, qa('.note-card').length + ' left');
+    click('[data-act="undo"]');
+    ok('note restored', qa('.note-card').length === before, qa('.note-card').length + ' back');
   });
 
   // ---- album mode ----
@@ -412,13 +627,17 @@
      this depends on is created here rather than assumed. */
   t('objective prioritises overdue over the weakest link', function () {
     nav('studio');
+    var lateNow = stored().tasks.filter(function (x) {
+      return !x.done && x.due && x.due < iso(0);
+    }).map(function (x) { return x.title + '@' + x.due; }).join(' | ');
     ok('falls back to the furthest-behind track',
        q('.obj-tag').textContent.trim() === 'Weakest link',
-       'tag was ' + q('.obj-tag').textContent);
+       'tag=' + q('.obj-tag').textContent + '  obj=' + q('.obj-title').textContent +
+       '  openLate=[' + (lateNow || 'none') + ']');
 
     nav('tasks');
     q('#new-task').value = 'Overdue album thing';
-    q('#new-task-due').value = '2026-01-05';
+    q('#new-task-due').value = iso(-30);
     var rel = q('#new-task-release');
     [].forEach.call(rel.options, function (o) { if (o.textContent.indexOf('Low Ceilings') >= 0) rel.value = o.value; });
     click('[data-act="add-task"]');

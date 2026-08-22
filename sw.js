@@ -11,7 +11,7 @@
    keeps serving the old version until it happens to revalidate.
    --------------------------------------------------------------- */
 
-var CACHE = "remix-v2";   /* v2: album mode, receipts, file search */
+var CACHE = "remix-v3";   /* v3: notepad */
 
 var ASSETS = [
   './',

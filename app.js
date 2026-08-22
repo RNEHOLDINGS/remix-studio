@@ -211,6 +211,12 @@
       tasks: [],
       expenses: [],
       income: [],
+      /* Loose writing that is not a song yet — a bar, a hook, a title. The
+         moment it becomes a song it stops living here: "turn it into a song"
+         moves the text into song.lyrics and the note goes. Two homes for the
+         same lyric is how you end up with three versions and no idea which
+         one you sang. */
+      notes: [],
       /* Photo records only. The image itself is on disk or in IndexedDB —
          never in here, which is what keeps the JSON export openable. */
       receipts: [],
@@ -231,6 +237,8 @@
     openSongs: {},          /* songId -> 1 while its detail is expanded */
     taskFilter: 'open',     /* open | all | done */
     openReleases: {},
+    openNotes: {},
+    noteQuery: '',
     undos: [],
     playing: '',            /* path of the file with a live <audio> */
     searchSong: '',         /* song the file-search modal is attaching to */
@@ -355,6 +363,23 @@
       });
     });
 
+    arr(s.notes).forEach(function (x) {
+      if (!x || typeof x !== 'object') return;
+      out.notes.push({
+        id: fixId(x.id),
+        title: str(x.title, 200),
+        /* Generous, because a note is where a whole set of lyrics can live
+           before it is a song, but not unbounded — localStorage is a few
+           megabytes for everything and one runaway paste should not take the
+           catalog down with it. */
+        body: str(x.body, 60000),
+        songId: str(x.songId, 64),
+        pinned: !!x.pinned,
+        created: date(x.created) || todayISO(),
+        updatedAt: isFinite(Number(x.updatedAt)) && Number(x.updatedAt) > 0 ? Number(x.updatedAt) : Date.now()
+      });
+    });
+
     arr(s.receipts).forEach(function (x) {
       if (!x || typeof x !== 'object') return;
       out.receipts.push({
@@ -395,6 +420,9 @@
     out.tasks.forEach(function (x) { fix(x, 'songId', 'song'); fix(x, 'releaseId', 'release'); });
     out.expenses.forEach(function (x) { fix(x, 'songId', 'song'); fix(x, 'releaseId', 'release'); });
     out.income.forEach(function (x) { fix(x, 'releaseId', 'release'); });
+    /* A note whose song is gone becomes a loose note again rather than
+       vanishing — the writing is the point, the link was incidental. */
+    out.notes.forEach(function (x) { fix(x, 'songId', 'song'); });
     out.receipts.forEach(function (x) { fix(x, 'expenseId', 'expense'); });
     /* A photo whose expense did not survive the file has nothing to hang off
        and would be invisible forever. The blob is left in IndexedDB rather
@@ -467,6 +495,44 @@
   function releaseTitle(id) {
     var r = releaseById(id);
     return r ? (r.title || 'Untitled') : '';
+  }
+
+  function noteById(id) {
+    for (var i = 0; i < state.notes.length; i++) if (state.notes[i].id === id) return state.notes[i];
+    return null;
+  }
+
+  /* An untitled note still needs something to call it in a list. The first
+     line of the writing is almost always the right answer — it is either the
+     title you were going to give it or the hook itself. */
+  function noteLabel(n) {
+    if (n.title) return n.title;
+    var first = String(n.body || '').split('\n').filter(function (l) { return l.trim(); })[0];
+    if (!first) return 'Empty note';
+    return first.length > 60 ? first.slice(0, 60) + '…' : first;
+  }
+
+  function wordCount(s) {
+    var t = String(s == null ? '' : s).trim();
+    return t ? t.split(/\s+/).length : 0;
+  }
+
+  /* Blank lines separate verses, so counting them would report a structure
+     rather than an amount of writing. */
+  function lineCount(s) {
+    return String(s == null ? '' : s).split('\n').filter(function (l) { return l.trim(); }).length;
+  }
+
+  function timeAgo(ms) {
+    var n = Number(ms);
+    if (!isFinite(n) || n <= 0) return '';
+    var d = Date.now() - n;
+    if (d < 45000) return 'just now';
+    if (d < 3600000) return Math.max(1, Math.round(d / 60000)) + 'm ago';
+    if (d < 86400000) return Math.round(d / 3600000) + 'h ago';
+    if (d < 604800000) return Math.round(d / 86400000) + 'd ago';
+    var dt = new Date(n);
+    return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   }
 
   function songsIn(releaseId) {
@@ -1608,6 +1674,10 @@
   var PLAY_ICON = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">' +
     '<path d="M8 5v14l11-7z"/></svg>';
 
+  var PIN_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" ' +
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14l-1.7-4.3a2 2 0 0 1-.3-1V4H7v7.7a2 2 0 0 1-.3 1z"/></svg>';
+
   var CAMERA_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" ' +
     'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>' +
@@ -1773,6 +1843,123 @@
         '</div>';
     });
 
+    return h;
+  }
+
+  /* ---------- notepad ----------
+
+     Capture first, organise never. The whole point is that an idea arrives
+     while you are doing something else, and the cost of writing it down has
+     to be near zero — one box, always on the same screen, no title required
+     and no decision about where it belongs.
+
+     Notes autosave as you type rather than on blur like every other field in
+     the app. A half-typed expense is an inconvenience; a half-typed verse
+     that vanished because the tab closed is the reason people stop trusting
+     software with their writing. */
+
+  function noteCard(n) {
+    var open = !!ui.openNotes[n.id];
+    var words = wordCount(n.body);
+    var lines = lineCount(n.body);
+    var song = n.songId ? songById(n.songId) : null;
+
+    var meta = [timeAgo(n.updatedAt)];
+    if (words) meta.push(plural(words, 'word', 'words'));
+    if (lines > 1) meta.push(lines + ' lines');
+    if (song) meta.push('→ ' + esc(song.title || 'Untitled'));
+
+    var h = '<div class="note-card' + (open ? ' open' : '') + (n.pinned ? ' pinned' : '') + '">';
+
+    h += '<div class="note-head">' +
+      '<button class="note-open" data-act="toggle-note" data-id="' + esc(n.id) + '" ' +
+      'aria-expanded="' + (open ? 'true' : 'false') + '">' +
+      '<span class="caret">&#9654;</span>' +
+      '<span class="song-grow">' +
+      '<span class="note-title">' + esc(noteLabel(n)) + '</span>' +
+      '<span class="song-meta">' + meta.join('<span>·</span>') + '</span>' +
+      '</span></button>' +
+      '<button class="btn-pin' + (n.pinned ? ' on' : '') + '" data-act="pin-note" data-id="' + esc(n.id) + '" ' +
+      'title="' + (n.pinned ? 'Unpin' : 'Pin to the top') + '" aria-pressed="' + (n.pinned ? 'true' : 'false') + '">' +
+      PIN_ICON + '</button>' +
+      '</div>';
+
+    if (!open) {
+      var peek = String(n.body || '').split('\n').filter(function (l) { return l.trim(); }).slice(1, 3).join(' / ');
+      if (peek) h += '<div class="note-peek">' + esc(peek.length > 110 ? peek.slice(0, 110) + '…' : peek) + '</div>';
+      return h + '</div>';
+    }
+
+    h += '<div class="note-body">' +
+      '<input class="inp bordered note-title-input" data-note="' + esc(n.id) + '" data-nfield="title" ' +
+      'value="' + esc(n.title) + '" placeholder="Title (optional)">' +
+      '<textarea class="inp bordered note-text" data-note="' + esc(n.id) + '" data-nfield="body" ' +
+      'placeholder="Write.">' + esc(n.body) + '</textarea>' +
+      '<div class="row" style="margin-top:10px">' +
+      '<span class="hint" data-nstat="' + esc(n.id) + '">' + plural(words, 'word', 'words') + ' · ' + lines + ' lines</span>' +
+      '<span class="saved" data-nsaved="' + esc(n.id) + '"></span>' +
+      '<span class="spacer"></span>';
+
+    if (song) {
+      h += '<button class="btn btn-sm" data-act="open-note-song" data-id="' + esc(n.id) + '">Open ' +
+        esc(song.title || 'the song') + '</button>' +
+        '<button class="btn btn-sm" data-act="unlink-note" data-id="' + esc(n.id) + '">Unlink</button>';
+    } else {
+      h += '<button class="btn btn-sm btn-primary" data-act="note-to-song" data-id="' + esc(n.id) + '">Turn into a song</button>';
+    }
+
+    h += '<button class="btn-icon" data-act="del-note" data-id="' + esc(n.id) + '" ' +
+      'title="Delete note" aria-label="Delete note">&#10005;</button>' +
+      '</div></div>';
+
+    return h + '</div>';
+  }
+
+  function viewNotepad() {
+    var h = head('Notepad', '<span class="hint">' + plural(state.notes.length, 'note', 'notes') + '</span>');
+
+    h += '<div class="card"><h2>New note</h2>' +
+      '<input class="inp bordered" id="new-note-title" placeholder="Title — or skip it and just write">' +
+      '<textarea class="inp bordered note-text" id="new-note-body" style="margin-top:8px" ' +
+      'placeholder="A bar, a hook, a whole verse. Whatever turned up."></textarea>' +
+      '<div class="row" style="margin-top:10px">' +
+      '<span class="hint">Ctrl+Enter saves it.</span><span class="spacer"></span>' +
+      '<button class="btn btn-primary" data-act="add-note">Save note</button>' +
+      '</div></div>';
+
+    if (!state.notes.length) {
+      return h + '<div class="card"><div class="empty">Nothing written down yet. This is the place ' +
+        'for the stuff that is not a song yet — a line you thought of on the bus, a title, ' +
+        'four bars with no home. Turn one into a song whenever it earns it.</div></div>';
+    }
+
+    /* Four is where a stack stops being scannable. Below that the search box
+       is furniture. */
+    if (state.notes.length > 3) {
+      h += '<div class="row" style="margin-bottom:14px">' +
+        '<input class="inp bordered" id="note-q" placeholder="Search your writing…" ' +
+        'value="' + esc(ui.noteQuery) + '" style="max-width:280px">' +
+        '<span class="spacer"></span></div>';
+    }
+
+    var q = squash(ui.noteQuery);
+    var list = state.notes.filter(function (n) {
+      if (!q) return true;
+      return squash(n.title + ' ' + n.body).indexOf(q) >= 0;
+    });
+
+    /* Pinned first, then most recently touched — a notepad is a stack, not a
+       filing cabinet. */
+    list.sort(function (a, b) {
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+
+    if (!list.length) {
+      return h + '<div class="card"><div class="empty">Nothing matches that.</div></div>';
+    }
+
+    list.forEach(function (n) { h += noteCard(n); });
     return h;
   }
 
@@ -2544,6 +2731,18 @@
                         note: '', releaseId: x[4], songId: x[5] });
     });
 
+    d.notes = [
+      { id: 'nt1', title: 'Bridge for Static', pinned: true,
+        body: 'the line goes dead but the light stays on\nsomebody talking, everybody gone\n\n— too many syllables in the second one, cut "everybody"',
+        songId: '', created: shift(-4), updatedAt: Date.now() - 5400000 },
+      { id: 'nt2', title: '', pinned: false,
+        body: 'title idea: LOW CEILINGS AND HIGH RENT\nprobably too on the nose. park it.',
+        songId: '', created: shift(-11), updatedAt: Date.now() - 190000000 },
+      { id: 'nt3', title: 'Verse nobody has a home for', pinned: false,
+        body: 'I keep the receipts in a shoebox\nlike that proves I was ever here\ncounting out the quiet in the doorway\nwaiting on a better year',
+        songId: '', created: shift(-26), updatedAt: Date.now() - 900000000 }
+    ];
+
     var inc = [
       [shift(-30), 1400, 'Sync / licensing', 'Indie film placement', 'rel2'],
       [shift(-18), 210, 'Streaming', 'Q2 payout', 'rel2'],
@@ -2961,6 +3160,73 @@
     if (a) a.value = '';
   }
 
+  function addNote(focusBack) {
+    var title = val('new-note-title').trim();
+    var body = val('new-note-body');
+    if (!title && !body.trim()) { toast('Write something first.'); return; }
+    state.notes.push({
+      id: uid(), title: title, body: body, songId: '', pinned: false,
+      created: todayISO(), updatedAt: Date.now()
+    });
+    commit();
+    var t = document.getElementById('new-note-title');
+    var b = document.getElementById('new-note-body');
+    if (t) t.value = '';
+    if (b) b.value = '';
+    if (focusBack && b) b.focus();
+    toast('Saved.');
+  }
+
+  /* --- autosave ---
+     Typing must not re-render: rebuilding the view mid-word throws the caret
+     to the end of the textarea and, in a lyric, silently reorders what you
+     were writing. So the state is updated in place, the counter and the
+     "saved" flag are patched by hand, and localStorage is written on a short
+     debounce rather than on every keystroke. */
+
+  var noteTimers = {};
+
+  function markSaved(id) {
+    var el = document.querySelector('[data-nsaved="' + id + '"]');
+    if (!el) return;
+    el.textContent = 'saved';
+    el.classList.add('show');
+    setTimeout(function () { el.classList.remove('show'); }, 1400);
+  }
+
+  function noteInput(el) {
+    var id = el.getAttribute('data-note');
+    var field = el.getAttribute('data-nfield');
+    var n = noteById(id);
+    if (!n) return;
+
+    n[field] = field === 'title' ? el.value.slice(0, 200) : el.value.slice(0, 60000);
+    n.updatedAt = Date.now();
+
+    if (field === 'body') {
+      var stat = document.querySelector('[data-nstat="' + id + '"]');
+      if (stat) {
+        stat.textContent = plural(wordCount(n.body), 'word', 'words') + ' · ' + lineCount(n.body) + ' lines';
+      }
+    }
+
+    clearTimeout(noteTimers[id]);
+    noteTimers[id] = setTimeout(function () {
+      save();
+      markSaved(id);
+    }, 500);
+  }
+
+  /* Anything pending has to hit storage before the tab goes, otherwise the
+     last half-second of writing is the half you lose. */
+  function flushNotes() {
+    var any = false;
+    Object.keys(noteTimers).forEach(function (id) {
+      if (noteTimers[id]) { clearTimeout(noteTimers[id]); noteTimers[id] = null; any = true; }
+    });
+    if (any) save();
+  }
+
   function onClick(e) {
     var btn = e.target.closest('[data-act]');
     if (!btn) return;
@@ -3096,6 +3362,76 @@
       render();
     }
 
+    else if (act === 'add-note') addNote(true);
+    else if (act === 'toggle-note') {
+      /* Collapsing is a save point — the debounce may still be pending and
+         the textarea is about to stop existing. */
+      flushNotes();
+      if (ui.openNotes[id]) delete ui.openNotes[id];
+      else ui.openNotes[id] = 1;
+      render();
+    }
+    else if (act === 'pin-note') {
+      var pn = noteById(id);
+      if (!pn) return;
+      pn.pinned = !pn.pinned;
+      commit();
+    }
+    else if (act === 'del-note') {
+      var dn = noteById(id);
+      if (!dn) return;
+      var nAt = state.notes.indexOf(dn);
+      state.notes = state.notes.filter(function (x) { return x.id !== id; });
+      delete ui.openNotes[id];
+      stashUndo('Deleted "' + noteLabel(dn) + '".', function () {
+        state.notes.splice(Math.min(nAt, state.notes.length), 0, dn);
+      });
+      commit();
+    }
+    else if (act === 'note-to-song') {
+      var sn = noteById(id);
+      if (!sn) return;
+      if (!sn.title && !sn.body.trim()) { toast('Nothing in this note to make a song out of.'); return; }
+      flushNotes();
+      var newId = uid();
+      var title = sn.title || noteLabel(sn);
+      state.songs.push({
+        id: newId, title: title.slice(0, 200), status: 'idea',
+        bpm: '', key: '', collab: '', notes: '',
+        /* The writing MOVES. Copying it would leave two lyrics that drift
+           apart, and no way to tell which one you actually sang. */
+        lyrics: sn.body,
+        releaseId: '', created: todayISO()
+      });
+      var noteAt = state.notes.indexOf(sn);
+      state.notes = state.notes.filter(function (x) { return x.id !== id; });
+      delete ui.openNotes[id];
+      matchSig = '';
+      stashUndo('"' + title + '" went back to being a note.', function () {
+        state.songs = state.songs.filter(function (x) { return x.id !== newId; });
+        state.notes.splice(Math.min(noteAt, state.notes.length), 0, sn);
+        matchSig = '';
+      });
+      ui.view = 'songs';
+      ui.openSongs[newId] = 1;
+      commit();
+      toast('"' + title + '" is a song now — the writing moved into its lyrics.');
+    }
+    else if (act === 'open-note-song') {
+      var on = noteById(id);
+      if (!on || !on.songId) return;
+      flushNotes();
+      ui.view = 'songs';
+      ui.openSongs[on.songId] = 1;
+      render();
+    }
+    else if (act === 'unlink-note') {
+      var un = noteById(id);
+      if (!un) return;
+      un.songId = '';
+      commit();
+    }
+
     else if (act === 'find-files') openFileSearch(id);
     else if (act === 'attach-file' || act === 'detach-file') {
       var p = btn.getAttribute('data-path');
@@ -3204,6 +3540,9 @@
      re-render mid-word would eat the caret and, in a lyrics box, the line. */
   function onChange(e) {
     var el = e.target;
+    /* Leaving a note field is a save point: the debounce may still be
+       pending, and blur is the last moment we are certain the text exists. */
+    if (el.getAttribute && el.getAttribute('data-note')) { flushNotes(); return; }
     var field = el.getAttribute('data-field');
     if (!field) return;
     var kind = el.getAttribute('data-kind');
@@ -3234,7 +3573,17 @@
   function onKey(e) {
     if (e.key !== 'Enter') return;
     var el = e.target;
+
+    /* Ctrl+Enter commits the capture box without reaching for the mouse.
+       Plain Enter has to stay a newline — it is a lyric. */
+    if ((e.ctrlKey || e.metaKey) && (el.id === 'new-note-body' || el.id === 'new-note-title')) {
+      e.preventDefault();
+      addNote(true);
+      return;
+    }
+
     if (el.tagName === 'TEXTAREA') return;
+    if (el.getAttribute('data-note')) return;   /* a note title is not a form to submit */
 
     if (el.id === 'new-song') { e.preventDefault(); addSong(); }
     else if (el.id === 'new-task' || el.id === 'new-task-due') { e.preventDefault(); addTask(); }
@@ -3255,6 +3604,13 @@
   /* The song search filters as you type, so it is the one control that wants
      input rather than change. */
   function onInput(e) {
+    /* Note fields autosave in place and must never reach render(). */
+    if (e.target.getAttribute && e.target.getAttribute('data-note')) { noteInput(e.target); return; }
+    if (e.target.id === 'note-q') {
+      ui.noteQuery = e.target.value;
+      render();
+      return;
+    }
     if (e.target.id !== 'song-q') return;
     ui.songQuery = e.target.value;
     render();
@@ -3267,6 +3623,7 @@
 
     viewEl.innerHTML = loadWarning() + demoBanner() + undoBanner() + (
       ui.view === 'songs' ? viewSongs() :
+      ui.view === 'notepad' ? viewNotepad() :
       ui.view === 'tasks' ? viewTasks() :
       ui.view === 'releases' ? viewReleases() :
       ui.view === 'money' ? viewMoney() :
@@ -3348,8 +3705,17 @@
   document.querySelector('.topbar').addEventListener('click', function (e) {
     var b = e.target.closest('[data-view]');
     if (!b) return;
+    flushNotes();          /* navigating away is a save point */
     ui.view = b.getAttribute('data-view');
     render();
+  });
+
+  /* The last line you typed must survive the tab closing. pagehide fires on
+     close, navigation and the phone backgrounding the browser, which is more
+     of those cases than beforeunload catches. */
+  window.addEventListener('pagehide', flushNotes);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') flushNotes();
   });
 
   viewEl.addEventListener('click', onClick);

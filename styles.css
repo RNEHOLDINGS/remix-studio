@@ -448,6 +448,71 @@ h2 { font-size: 15px; margin: 0 0 12px; letter-spacing: -0.015em; font-weight: 6
 }
 .shot-meta .song-grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* ---------- notepad ---------- */
+
+.note-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-1);
+  margin-bottom: 9px;
+  overflow: hidden;
+}
+.note-card.pinned { border-color: var(--series-3); }
+.note-head { display: flex; align-items: center; gap: 4px; padding-right: 9px; }
+.note-open {
+  display: flex; align-items: center; gap: 11px;
+  padding: 11px 13px;
+  cursor: pointer;
+  flex: 1; min-width: 0;
+  text-align: left;
+  background: transparent; border: 0; font: inherit; color: inherit;
+}
+.note-open:hover { background: var(--wash); }
+.note-card.open .caret { transform: rotate(90deg); }
+.note-title { font-weight: 650; letter-spacing: -0.01em; display: block; }
+
+/* Two lines of the middle of the note, so a collapsed list still reads as
+   writing rather than as a row of filenames. */
+.note-peek {
+  padding: 0 13px 11px 41px;
+  font-size: 13px;
+  color: var(--ink-muted);
+  font-style: italic;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+.note-body { padding: 4px 13px 14px; border-top: 1px solid var(--grid); }
+.note-title-input { margin-top: 10px; font-weight: 650; }
+
+/* Lyrics are written in lines, so they get a measure that does not reflow
+   every time the window changes, and a line height you can read down. */
+.note-text {
+  margin-top: 8px;
+  min-height: 200px;
+  line-height: 1.65;
+  font-size: 15px;
+  resize: vertical;
+  width: 100%;
+  max-width: 62ch;
+}
+
+.btn-pin {
+  border: 0; background: transparent; color: var(--ink-muted);
+  cursor: pointer; padding: 6px; border-radius: 8px; line-height: 1;
+  flex: none;
+}
+.btn-pin:hover { background: var(--wash); color: var(--ink); }
+.btn-pin.on { color: var(--series-3); }
+
+/* Appears for a moment after the debounce writes, then fades. Loud enough to
+   answer "did that save", quiet enough to ignore while writing. */
+.saved {
+  font-size: 12px; color: var(--good-ink); font-weight: 650;
+  opacity: 0; transition: opacity 0.25s ease;
+  margin-left: 10px;
+}
+.saved.show { opacity: 1; }
+
 /* ---------- files ---------- */
 
 .file {

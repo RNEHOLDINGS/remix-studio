@@ -47,18 +47,44 @@ git and nothing else, so anything needing `npm` or `pip` was off the table from 
 
 ---
 
-## The five tabs
+## The six tabs
 
 | Tab | What it is for |
 | --- | --- |
 | **Studio** | The dashboard. What is in flight, what is late, what the money looks like, what changed in the folder. |
 | **Songs** | The catalog. Each song carries a stage, key, tempo, collaborators, notes, lyrics, its tasks, and its files. |
+| **Notepad** | Writing that is not a song yet. A bar, a hook, a title. Promote one into a song when it earns it. |
 | **Tasks** | Everything to do, bucketed by how late it is rather than sorted into one flat list. |
 | **Releases** | Singles, EPs, albums, beat tapes. Each one has a budget, a target date, and the songs attached to it. |
 | **Money** | Money out and money in, per release and all-time, plus receipts and a tax year view. |
 
 Songs move through seven stages — *idea, demo, tracking, mixing, mastering, released, shelved* —
 and the pipeline strip on Studio is a count of each. Click a stage to filter the catalog to it.
+
+---
+
+## Notepad
+
+Ideas do not arrive with a title and a stage attached. Before the Notepad, writing anything down
+meant creating a song first, expanding it, and finding the lyrics box — friction at exactly the
+moment you cannot afford it. Now there is one box on one screen: type, hit **Ctrl+Enter**, done.
+No title required, no decision about where it belongs.
+
+- **It autosaves as you type**, on a half-second debounce, and flushes when you collapse a note,
+  navigate away, or the tab is hidden. Every other field in the app saves on blur; a half-typed
+  expense is an inconvenience, a half-typed verse that vanished is the reason people stop trusting
+  software with their writing.
+- **Typing never re-renders.** Rebuilding the view mid-word throws the caret to the end of the
+  textarea, so the state is updated in place and the word counter is patched by hand. There is a
+  test that types into a note and asserts the caret has not moved.
+- Untitled notes are labelled by their first line, which is nearly always either the title you were
+  going to give it or the hook itself.
+- Pin the ones you are working on; the rest sort by most recently touched. Search covers the body,
+  not just titles.
+
+**Turning a note into a song moves the writing** into that song's lyrics and removes the note. It
+does not copy it. Two homes for the same lyric is how you end up with three versions and no idea
+which one you actually sang. It is undoable if you disagree.
 
 ---
 
