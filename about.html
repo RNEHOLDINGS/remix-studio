@@ -59,6 +59,23 @@ Remix that writes, renames, moves or deletes a file, and if there were, the brow
 and ask you first. A folder with forty gigabytes of stems in it costs Remix nothing, because it
 never makes a copy.</p>
 
+<h2>Using it on more than one device</h2>
+<p>Remix runs on one machine by default. If you want your catalog on your phone
+as well, <b>Settings → Sync to your other devices</b> will do it without handing your
+work to anybody.</p>
+<p>You pick a passphrase. It is stretched into two things: a name for a bucket, and a key.
+The catalog is encrypted with that key <i>before</i> it leaves the device, so whatever is
+storing it holds a block of random bytes under a name that cannot be turned back into a
+passphrase. No account, no email, nothing to log into, and nobody — including whoever
+runs the store — can read a word of it.</p>
+<p>Two devices are reconciled by matching records up and keeping both sides, rather than
+one flattening the other. Deleting something leaves a marker so it stays deleted instead of
+being sent back by the device that still had a copy.</p>
+<p>Receipt photos and your music folder stay put: the photo is on the phone that took it,
+and each device points at its own folder. Everything else travels.</p>
+<p><b>The passphrase is the only key and there is no copy of it anywhere.</b> Lose it and
+the synced catalog is unreadable by everyone, permanently. Write it down somewhere real.</p>
+
 <h2>Private by construction, not by promise</h2>
 <p>There is no server. No account, no sign-in, no sync, no analytics, no telemetry, no crash
 reporter. The whole application is a handful of files in a folder — you can read every line of it.</p>

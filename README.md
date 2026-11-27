@@ -63,6 +63,55 @@ and the pipeline strip on Studio is a count of each. Click a stage to filter the
 
 ---
 
+## Sync
+
+Remix runs on one machine by default. Turning on sync gets your catalog onto
+your phone without giving it to anybody.
+
+**Settings → Sync to your other devices.** Pick a passphrase, paste a sync
+address, press the button. Same passphrase and address on the phone. Setup for
+the address itself is in [SYNC-SETUP.md](SYNC-SETUP.md) — about ten minutes in a
+browser, free, no card, no command line.
+
+**How it stays private.** The passphrase is stretched with PBKDF2 into 512 bits:
+the first half names a bucket, the second half is an AES-GCM key. The catalog is
+encrypted *before* it leaves the device, so the store in the middle holds random
+bytes under a name that cannot be worked back into a passphrase. There is no
+account, no email, and nothing to log in to. The test suite asserts the song
+titles and artist name are literally absent from the bytes that get sent.
+
+One Cloudflare Worker serves both Remix and Cense — each salts the passphrase
+with its own name, so the same passphrase lands on different buckets and neither
+app can read the other's.
+
+**Merging, not overwriting.** Pull, merge, push, in that order. Records are
+matched by id and unioned, so two devices that both added things end up with
+both. Deletes leave a tombstone so they stick instead of being resurrected by
+the device that still had a copy — including *erase everything*, which
+tombstones the lot rather than letting the other device refill it.
+
+Where a record carries its own timestamp — notes do, since they are edited in
+place for minutes at a time — the newer side wins. Everything else keeps the
+copy on the device doing the sync, so **a song edited on two devices between
+syncs loses one version.** That is a real limitation, not a subtle one, and it
+is why syncing often beats syncing rarely.
+
+**What does not travel:**
+
+- **Receipt photos.** The expense syncs; the photo stays on the device that took
+  it, and other devices mark it as having its photo elsewhere. Photos are far
+  bigger than everything else combined, and one blob per sync would not hold.
+- **Which folder your music is in.** A folder permission means nothing on
+  another machine, so each device links its own.
+
+**The one trap worth knowing.** Your bucket's address is derived *from* the
+passphrase, so a typo does not fail to decrypt — it points at a different, empty
+bucket. That would read as a successful sync that lost everything, so the app
+says so explicitly: if a second device reports *nothing was at that address
+yet*, the passphrase does not match. Check it before adding anything there.
+
+---
+
 ## Notepad
 
 Ideas do not arrive with a title and a stage attached. Before the Notepad, writing anything down

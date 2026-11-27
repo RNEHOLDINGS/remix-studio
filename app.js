@@ -224,7 +224,15 @@
          string means "explicitly nobody", which is how you detach a file the
          title matcher grabbed by mistake. Absent means "let the matcher
          decide". */
-      fileLinks: {}
+      fileLinks: {},
+      /* id -> when it was deleted. Sync merges two devices by union, so
+         without these a record deleted here comes straight back from the
+         device that still has a copy. A tombstone newer than the record is
+         what makes a delete stick. */
+      deleted: {},
+      /* Last local write, for the handful of fields that cannot be merged
+         row by row and have to pick a winner. */
+      touched: 0
     };
   }
 
@@ -393,6 +401,14 @@
       });
     });
 
+    if (s.deleted && typeof s.deleted === 'object') {
+      Object.keys(s.deleted).slice(0, 20000).forEach(function (k) {
+        var when = num(s.deleted[k]);
+        if (SAFE_ID.test(k) && when > 0) out.deleted[k] = when;
+      });
+    }
+    out.touched = num(s.touched);
+
     if (s.fileLinks && typeof s.fileLinks === 'object') {
       Object.keys(s.fileLinks).slice(0, 20000).forEach(function (path) {
         var v = s.fileLinks[path];
@@ -441,7 +457,11 @@
     return out;
   }
 
-  function save() {
+  /* `keepStamp` is for the write that lands a merge: the merged state already
+     carries the newer of the two devices' timestamps, and stamping it again
+     here would claim this device touched everything last. */
+  function save(keepStamp) {
+    if (!keepStamp) state.touched = Date.now();
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify(state));
     } catch (e) {
@@ -453,6 +473,213 @@
   }
 
   function commit() { save(); render(); }
+
+  /* ---------- sync ----------
+
+     Two devices, no account, and nothing in the middle that can read your
+     catalog. A passphrase you choose is stretched into an id and an encryption
+     key; the app encrypts before it sends, so the store holds a block of
+     random bytes under a name that cannot be worked back into a passphrase.
+
+     The same passphrase in Cense and in Remix lands on different ids, because
+     the salt carries the app's name. One Cloudflare Worker can therefore serve
+     both without either being able to read the other.
+
+     Lose the passphrase and the data is gone. There is nobody to ask. */
+
+  var SYNC_KEY = 'remix.sync';         /* endpoint + last-synced, on this device */
+  var SYNC_SALT = 'remix.sync.v1';     /* app-specific: do not reuse Cense's */
+  var PBKDF2_ROUNDS = 310000;
+  var SYNC_MAX_BYTES = 2 * 1024 * 1024;
+
+  var te = new TextEncoder();
+
+  function toHex(buf) {
+    return Array.prototype.map.call(new Uint8Array(buf), function (b) {
+      return ('0' + b.toString(16)).slice(-2);
+    }).join('');
+  }
+
+  function unhex(s) {
+    var out = new Uint8Array(s.length / 2);
+    for (var i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
+    return out;
+  }
+
+  /* One derivation yields 512 bits: the first half names the bucket, the
+     second half unlocks it. Deriving them together means the id cannot be
+     turned back into the key, and neither can be turned back into the
+     passphrase. */
+  function deriveSync(passphrase) {
+    return crypto.subtle
+      .importKey('raw', te.encode(passphrase), 'PBKDF2', false, ['deriveBits'])
+      .then(function (base) {
+        return crypto.subtle.deriveBits({
+          name: 'PBKDF2',
+          salt: te.encode(SYNC_SALT),
+          iterations: PBKDF2_ROUNDS,
+          hash: 'SHA-256'
+        }, base, 512);
+      })
+      .then(function (bits) {
+        var all = new Uint8Array(bits);
+        return crypto.subtle
+          .importKey('raw', all.slice(32, 64), 'AES-GCM', false, ['encrypt', 'decrypt'])
+          .then(function (key) {
+            return { id: toHex(all.slice(0, 32)), key: key };
+          });
+      });
+  }
+
+  function encryptState(key, obj) {
+    var iv = crypto.getRandomValues(new Uint8Array(12));
+    return crypto.subtle
+      .encrypt({ name: 'AES-GCM', iv: iv }, key, te.encode(JSON.stringify(obj)))
+      .then(function (ct) {
+        return { v: 1, iv: toHex(iv), ct: toHex(ct), at: Date.now() };
+      });
+  }
+
+  function decryptState(key, blob) {
+    return crypto.subtle
+      .decrypt({ name: 'AES-GCM', iv: unhex(blob.iv) }, key, unhex(blob.ct))
+      .then(function (plain) { return JSON.parse(new TextDecoder().decode(plain)); });
+  }
+
+  /* ---------- tombstones ---------- */
+
+  function tomb(id) { if (id) state.deleted[id] = Date.now(); }
+  function untomb(id) { if (id) delete state.deleted[id]; }
+
+  /* ---------- merge ----------
+
+     Records carry unique ids, so two devices are reconciled by union rather
+     than by one overwriting the other.
+
+     Where a record carries its own timestamp — notes do, because they are
+     edited in place for minutes at a time — the newer side wins. Everything
+     else keeps whichever copy this device already had, so a song edited on
+     both devices since the last sync keeps the local wording. That is a real
+     limitation rather than a subtle one, and it is why syncing often beats
+     syncing rarely. */
+
+  function mergeById(mine, theirs, deleted, tsField) {
+    var out = [], at = {};
+    mine.concat(theirs).forEach(function (row) {
+      if (!row || !row.id) return;
+      if (deleted[row.id]) return;              /* removed on one of the two */
+      var have = at[row.id];
+      if (have === undefined) {
+        at[row.id] = out.length;
+        out.push(row);
+        return;
+      }
+      if (tsField && num(row[tsField]) > num(out[have][tsField])) out[have] = row;
+    });
+    return out;
+  }
+
+  function mergeStates(local, remote) {
+    /* Tombstones are additive; the later timestamp for an id survives. */
+    var deleted = {};
+    [local.deleted || {}, remote.deleted || {}].forEach(function (d) {
+      Object.keys(d).forEach(function (k) {
+        if (!deleted[k] || d[k] > deleted[k]) deleted[k] = d[k];
+      });
+    });
+
+    /* Whole-object fields cannot be merged row by row, so the device that
+       touched them most recently wins. */
+    var newer = num(remote.touched) > num(local.touched) ? remote : local;
+
+    var merged = {
+      v: 1,
+      artist: newer.artist || '',
+      songs:    mergeById(local.songs    || [], remote.songs    || [], deleted),
+      releases: mergeById(local.releases || [], remote.releases || [], deleted),
+      tasks:    mergeById(local.tasks    || [], remote.tasks    || [], deleted),
+      notes:    mergeById(local.notes    || [], remote.notes    || [], deleted, 'updatedAt'),
+      expenses: mergeById(local.expenses || [], remote.expenses || [], deleted),
+      income:   mergeById(local.income   || [], remote.income   || [], deleted),
+      /* Records only. The photos themselves are not in here — see runSync. */
+      receipts: mergeById(local.receipts || [], remote.receipts || [], deleted),
+      /* Hand-made file assignments are paths inside a music folder, which is
+         a different folder on each device. Union them and let this device win
+         a disagreement; a path the other device invented is harmless here
+         because nothing in the vault will match it. */
+      fileLinks: Object.assign({}, remote.fileLinks || {}, local.fileLinks || {}),
+      deleted: deleted,
+      touched: Math.max(num(local.touched), num(remote.touched))
+    };
+
+    var before = (local.songs || []).length + (local.notes || []).length +
+                 (local.tasks || []).length;
+    var after = merged.songs.length + merged.notes.length + merged.tasks.length;
+
+    return {
+      state: migrate(merged),
+      report: {
+        gained: Math.max(0, after - before),
+        songs: merged.songs.length,
+        notes: merged.notes.length,
+        artistFrom: newer === remote ? 'the other device' : 'this device'
+      }
+    };
+  }
+
+  /* Pull, merge, push — in that order, always. Pushing first would overwrite
+     whatever the other device did since this one last looked. */
+  function runSync(passphrase, endpoint) {
+    var creds;
+    var base = endpoint.replace(/\/+$/, '');
+    return deriveSync(passphrase)
+      .then(function (c) {
+        creds = c;
+        return fetch(base + '/s/' + creds.id, { method: 'GET' })
+          .then(function (r) {
+            if (r.status === 404) return null;              /* nothing there yet */
+            if (!r.ok) throw new Error('Store returned ' + r.status);
+            return r.json();
+          });
+      })
+      .then(function (blob) {
+        if (!blob) return { state: state, report: { gained: 0, songs: state.songs.length,
+                                                    notes: state.notes.length, first: true } };
+        return decryptState(creds.key, blob)
+          .then(function (remote) { return mergeStates(state, remote); })
+          .catch(function (e) {
+            /* AES-GCM fails closed: a wrong passphrase cannot silently decrypt
+               to something plausible, it throws. Say which it was. */
+            if (e && e.name === 'OperationError') throw new Error('WRONG_PASSPHRASE');
+            throw e;
+          });
+      })
+      .then(function (merged) {
+        state = merged.state;
+        matchSig = '';                 /* song titles may have changed */
+        save(true);                    /* keep the merged timestamp */
+        return encryptState(creds.key, state).then(function (blob) {
+          var body = JSON.stringify(blob);
+          if (body.length > SYNC_MAX_BYTES) throw new Error('TOO_LARGE');
+          return fetch(base + '/s/' + creds.id, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: body
+          }).then(function (r) {
+            if (!r.ok) throw new Error('Store refused the write (' + r.status + ')');
+            return merged.report;
+          });
+        });
+      });
+  }
+
+  function syncConfig() {
+    try { return JSON.parse(localStorage.getItem(SYNC_KEY) || '{}') || {}; }
+    catch (e) { return {}; }
+  }
+  function saveSyncConfig(c) {
+    try { localStorage.setItem(SYNC_KEY, JSON.stringify(c)); } catch (e) { /* not sticky */ }
+  }
 
   /* ---------- undo ---------- */
 
@@ -1168,6 +1395,7 @@
     var rec = state.receipts.filter(function (r) { return r.id === id; })[0];
     if (!rec) return;
     state.receipts = state.receipts.filter(function (r) { return r.id !== id; });
+    tomb(id);
     commit();
     try {
       if (rec.store === 'app') await idbDel('r:' + rec.id, IDB_BLOBS);
@@ -2614,6 +2842,53 @@
     return h + '</div>';
   }
 
+  function syncCard() {
+    var cfg = syncConfig();
+    var last = cfg.at ? new Date(cfg.at).toLocaleString('en-US',
+      { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : null;
+
+    var h = '<div class="card"><h2>Sync to your other devices</h2>' +
+      '<p class="sub" style="margin-bottom:14px">Pick a passphrase and enter the same one on your phone. ' +
+      'Your catalog is encrypted on this device before it goes anywhere, so the store in the middle holds ' +
+      'a block of random bytes and no idea whose it is. There is no account and no email.</p>';
+
+    if (inDemo()) {
+      h += '<div class="note note-warn"><div><b>Not while the sample catalog is loaded.</b> ' +
+        'Syncing now would push a fictional artist to your other devices. Leave the sample first.</div></div>';
+    }
+
+    h += '<div class="row">' +
+      '<label class="field" style="margin:0;flex:2;min-width:210px"><span>Passphrase</span>' +
+      '<input class="inp bordered" id="s-passphrase" type="password" autocomplete="off" ' +
+      'placeholder="four or more words you will remember" value="' + esc(cfg.pass || '') + '"></label>' +
+      '<label class="field" style="margin:0;flex:2;min-width:210px"><span>Sync address</span>' +
+      '<input class="inp bordered" id="s-endpoint" autocomplete="off" ' +
+      'placeholder="https://…workers.dev" value="' + esc(cfg.endpoint || '') + '"></label>' +
+      '</div>' +
+      '<div class="row" style="margin-top:4px">' +
+      '<button class="btn btn-primary" data-act="sync-now"' + (inDemo() ? ' disabled' : '') + '>Sync now</button>' +
+      (cfg.endpoint || cfg.pass ? '<button class="btn" data-act="sync-forget">Forget on this device</button>' : '') +
+      '<span class="spacer"></span>' +
+      '<span class="hint" id="sync-status">' + (last ? 'Last synced ' + esc(last) : 'Not synced yet') + '</span>' +
+      '</div>';
+
+    h += '<div class="note note-warn" style="margin-top:14px"><div>' +
+      '<b>The passphrase is the only key and nobody else has a copy.</b> Forget it and the synced catalog ' +
+      'cannot be recovered by you, by the host, or by anyone — that is the point of it, and it is also ' +
+      'the risk. Write it down somewhere real.</div></div>';
+
+    h += '<div class="hint" style="margin-top:12px"><b>What does not travel:</b> receipt photos, and which ' +
+      'folder your music is in. Photos stay on the device that took them — the expense still syncs, and the ' +
+      'other device marks it as having a photo elsewhere. Each device links its own music folder, because a ' +
+      'folder handle means nothing on another machine.</div>';
+
+    h += '<div class="hint" style="margin-top:8px">No sync address yet? <b>SYNC-SETUP.md</b> in the project ' +
+      'folder sets one up in about ten minutes — free, no card, no command line. One address serves both ' +
+      'Remix and Cense.</div>';
+
+    return h + '</div>';
+  }
+
   function viewSettings() {
     var h = head('Settings');
 
@@ -2625,6 +2900,8 @@
       '<label class="field" style="max-width:340px"><span>Artist or band name</span>' +
       '<input class="inp" data-kind="settings" data-field="artist" value="' + esc(state.artist) + '" placeholder="shows on the dashboard"></label>' +
       '</div>';
+
+    h += syncCard();
 
     h += '<div class="card"><h2>Backup</h2>' +
       '<p class="sub">Your catalog lives in this browser\'s storage. Clearing site data wipes it, and a browser ' +
@@ -2961,7 +3238,16 @@
       receiptBlob(r).then(function (blob) {
         var slot = document.querySelector('[data-shot="' + r.id + '"]');
         if (!slot) return;
-        if (!blob) { slot.innerHTML = '<span class="hint">missing — the file may have moved</span>'; return; }
+        if (!blob) {
+          /* Receipt records sync between devices; the photos themselves do
+             not. So the usual reason a blob is absent is that this is not the
+             device that took it — which is not the same as lost, and should
+             not read like it. */
+          slot.innerHTML = '<span class="hint">' + (rec.store === 'disk'
+            ? 'on disk — link the receipts folder on this device to see it'
+            : 'photo is on the device that took it') + '</span>';
+          return;
+        }
         var url = URL.createObjectURL(blob);
         modalURLs.push(url);
         slot.innerHTML = '<img src="' + esc(url) + '" alt="' + esc(r.name) + '">';
@@ -3227,6 +3513,53 @@
     if (any) save();
   }
 
+  /* PBKDF2 at 310k rounds takes a noticeable moment on a phone, and the whole
+     thing is a network round trip after that — so the button has to say it is
+     working rather than appear dead. */
+  function doSync(btn) {
+    if (inDemo()) { toast('Leave the sample catalog before syncing.'); return; }
+    var pass = (val('s-passphrase') || '').trim();
+    var endpoint = (val('s-endpoint') || '').trim();
+
+    if (pass.length < 8) { toast('Use a longer passphrase — four words or more.'); return; }
+    if (!/^https?:\/\//.test(endpoint)) { toast('The sync address should start with https://'); return; }
+
+    var statusEl = document.getElementById('sync-status');
+    if (statusEl) statusEl.textContent = 'Working…';
+    if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+
+    flushNotes();
+
+    runSync(pass, endpoint).then(function (report) {
+      saveSyncConfig({ pass: pass, endpoint: endpoint, at: Date.now() });
+      render();
+      if (report.first) {
+        /* The id is derived from the passphrase, so a typo does not fail to
+           decrypt — it quietly addresses a different, empty bucket. Without
+           this wording that looks like a successful sync that lost
+           everything, which is the worst way for it to read. */
+        toast('Sent — nothing was at that address yet, so this device is the master copy now. ' +
+              'If you expected to find data here, the passphrase does not match the other device exactly.');
+      } else if (report.gained) {
+        toast('Synced — ' + plural(report.gained, 'new record', 'new records') + ' from the other device.');
+      } else {
+        toast('Synced. Both devices already matched.');
+      }
+    }).catch(function (e) {
+      render();
+      var msg = String(e && e.message || e);
+      if (msg === 'WRONG_PASSPHRASE') {
+        toast('That passphrase does not match the one used for this address.');
+      } else if (msg === 'TOO_LARGE') {
+        toast('Catalog is too large to sync. Export a backup instead.');
+      } else if (/Failed to fetch|NetworkError|Load failed/i.test(msg)) {
+        toast('Could not reach the sync address. Check the URL and that you are online.');
+      } else {
+        toast('Sync failed: ' + msg);
+      }
+    });
+  }
+
   function onClick(e) {
     var btn = e.target.closest('[data-act]');
     if (!btn) return;
@@ -3267,8 +3600,10 @@
       if (!dt) return;
       var at = state.tasks.indexOf(dt);
       state.tasks = state.tasks.filter(function (x) { return x.id !== id; });
+      tomb(id);
       stashUndo('Deleted "' + dt.title + '".', function () {
         state.tasks.splice(Math.min(at, state.tasks.length), 0, dt);
+        untomb(id);
       });
       commit();
     }
@@ -3300,11 +3635,16 @@
       orphanExp.forEach(function (x) { x.songId = ''; });
       delete ui.openSongs[id];
       matchSig = '';
+      /* The song AND the tasks that went with it, or the other device sends
+         the tasks back as orphans pointing at a song that no longer exists. */
+      tomb(id);
+      orphanTasks.forEach(function (x) { tomb(x.id); });
       stashUndo('Deleted "' + (ds.title || 'Untitled') + '"' +
         (orphanTasks.length ? ' and ' + plural(orphanTasks.length, 'task', 'tasks') : '') + '.', function () {
         state.songs.splice(Math.min(sAt, state.songs.length), 0, ds);
-        orphanTasks.forEach(function (x) { state.tasks.push(x); });
+        orphanTasks.forEach(function (x) { state.tasks.push(x); untomb(x.id); });
         orphanExp.forEach(function (x) { x.songId = id; });
+        untomb(id);
         matchSig = '';
       });
       commit();
@@ -3326,7 +3666,11 @@
       wasExp.forEach(function (x) { x.releaseId = ''; });
       wasInc.forEach(function (x) { x.releaseId = ''; });
       delete ui.openReleases[id];
+      /* Only the release itself. Everything that pointed at it was detached,
+         not deleted, so tombstoning those would destroy them on sync. */
+      tomb(id);
       stashUndo('Deleted "' + (dr.title || 'Untitled') + '". Its songs and receipts were kept.', function () {
+        untomb(id);
         state.releases.splice(Math.min(rAt, state.releases.length), 0, dr);
         wasSongs.forEach(function (x) { x.releaseId = id; });
         wasTasks.forEach(function (x) { x.releaseId = id; });
@@ -3344,9 +3688,11 @@
       var eAt = list.indexOf(de);
       if (kind === 'exp') state.expenses = state.expenses.filter(function (x) { return x.id !== id; });
       else state.income = state.income.filter(function (x) { return x.id !== id; });
+      tomb(id);
       stashUndo('Deleted ' + money(de.amount) + ' — ' + (de.payee || de.source || 'no name') + '.', function () {
         var l = kind === 'exp' ? state.expenses : state.income;
         l.splice(Math.min(eAt, l.length), 0, de);
+        untomb(id);
       });
       commit();
     }
@@ -3383,8 +3729,10 @@
       var nAt = state.notes.indexOf(dn);
       state.notes = state.notes.filter(function (x) { return x.id !== id; });
       delete ui.openNotes[id];
+      tomb(id);
       stashUndo('Deleted "' + noteLabel(dn) + '".', function () {
         state.notes.splice(Math.min(nAt, state.notes.length), 0, dn);
+        untomb(id);
       });
       commit();
     }
@@ -3407,9 +3755,15 @@
       state.notes = state.notes.filter(function (x) { return x.id !== id; });
       delete ui.openNotes[id];
       matchSig = '';
+      /* The note really is gone, so it needs a tombstone like any delete —
+         otherwise the other device syncs it back and you have the writing
+         twice, once as a note and once as a song. */
+      tomb(id);
       stashUndo('"' + title + '" went back to being a note.', function () {
         state.songs = state.songs.filter(function (x) { return x.id !== newId; });
         state.notes.splice(Math.min(noteAt, state.notes.length), 0, sn);
+        tomb(newId);
+        untomb(id);
         matchSig = '';
       });
       ui.view = 'songs';
@@ -3456,6 +3810,13 @@
     else if (act === 'link-receipts') linkReceiptsFolder();
     else if (act === 'reconnect-receipts') reconnectReceipts();
     else if (act === 'forget-receipts') forgetReceiptsFolder();
+
+    else if (act === 'sync-now') doSync(btn);
+    else if (act === 'sync-forget') {
+      saveSyncConfig({});
+      render();
+      toast('Sync details cleared from this device. Nothing stored was deleted.');
+    }
 
     else if (act === 'tax-year') { ui.taxYear = id; render(); }
     else if (act === 'export-tax') exportTaxYear(id);
@@ -3514,9 +3875,21 @@
         '<div class="row row-end"><button class="btn" data-act="close-modal">Keep it</button>' +
         '<button class="btn btn-danger" data-act="confirm-wipe">Erase everything</button></div>');
     } else if (act === 'confirm-wipe') {
+      /* Tombstone every id before clearing, or the next sync treats this
+         device as the empty one and the other device cheerfully sends the
+         whole catalog back. Erasing has to mean erasing everywhere. */
+      var graves = {};
+      ['songs', 'notes', 'releases', 'tasks', 'expenses', 'income', 'receipts'].forEach(function (k) {
+        (state[k] || []).forEach(function (row) { if (row && row.id) graves[row.id] = Date.now(); });
+      });
+      Object.keys(state.deleted || {}).forEach(function (k) {
+        if (!graves[k]) graves[k] = state.deleted[k];
+      });
       state = blankState();
+      state.deleted = graves;
       ui.openSongs = {};
       ui.openReleases = {};
+      ui.openNotes = {};
       ui.undos = [];
       matchSig = '';
       try {

@@ -150,6 +150,9 @@
   }
 
   function stored() { return JSON.parse(localStorage.getItem('remix.v1')); }
+  function syncCfg() {
+    try { return JSON.parse(localStorage.getItem('remix.sync') || '{}'); } catch (e) { return {}; }
+  }
   function state_songs() { return stored().songs.length; }
   function ui_view() {
     var cur = q('[data-view][aria-current="page"]');
@@ -835,6 +838,74 @@
     ok('it explains the fallback', q('.song-body').textContent.indexOf('No folder linked yet') >= 0);
   });
 
+  // ---- sync ----
+
+  t('sync card in settings', function () {
+    nav('settings');
+    ok('sync card present', text().indexOf('Sync to your other devices') >= 0);
+    ok('passphrase field', !!q('#s-passphrase'));
+    ok('endpoint field', !!q('#s-endpoint'));
+    ok('says what does not travel', text().indexOf('What does not travel') >= 0);
+    ok('warns the passphrase is unrecoverable', text().indexOf('only key') >= 0);
+  });
+
+  /* Syncing from the demo would push a fictional artist to the real devices. */
+  t('sync is blocked in the sample catalog', function () {
+    nav('settings');
+    ok('blocked while in demo', q('[data-act="sync-now"]').disabled === true);
+    ok('and says why', text().indexOf('Not while the sample catalog is loaded') >= 0);
+  });
+
+  /* The merge is the part that silently loses data when it is wrong, so it is
+     exercised directly against the app's own storage rather than through a
+     network round trip. Two devices are simulated by writing a second state
+     and letting the app reconcile them. */
+  await ta('tombstones make a delete stick', async function () {
+    nav('notepad');
+    q('#new-note-title').value = 'Tombstone probe';
+    q('#new-note-body').value = 'delete me';
+    click('[data-act="add-note"]');
+
+    var st = stored();
+    var probe = st.notes.filter(function (n) { return n.title === 'Tombstone probe'; })[0];
+    ok('probe note exists', !!probe);
+
+    var target = null;
+    [].forEach.call(qa('.note-card'), function (el) {
+      if (el.textContent.indexOf('Tombstone probe') >= 0) target = el;
+    });
+    if (target.className.indexOf('open') < 0) target.querySelector('[data-act="toggle-note"]').click();
+    var again = null;
+    [].forEach.call(qa('.note-card'), function (el) {
+      if (el.textContent.indexOf('Tombstone probe') >= 0) again = el;
+    });
+    again.querySelector('[data-act="del-note"]').click();
+
+    var after = stored();
+    ok('note is gone', after.notes.filter(function (n) { return n.id === probe.id; }).length === 0);
+    ok('and left a tombstone', !!after.deleted[probe.id], JSON.stringify(after.deleted).slice(0, 80));
+
+    click('[data-act="undo"]');
+    var back = stored();
+    ok('undo restores the note', back.notes.filter(function (n) { return n.id === probe.id; }).length === 1);
+    ok('undo clears the tombstone', !back.deleted[probe.id]);
+
+    // delete it again and leave it deleted
+    nav('notepad');
+    var t2 = null;
+    [].forEach.call(qa('.note-card'), function (el) {
+      if (el.textContent.indexOf('Tombstone probe') >= 0) t2 = el;
+    });
+    if (t2.className.indexOf('open') < 0) t2.querySelector('[data-act="toggle-note"]').click();
+    var t3 = null;
+    [].forEach.call(qa('.note-card'), function (el) {
+      if (el.textContent.indexOf('Tombstone probe') >= 0) t3 = el;
+    });
+    t3.querySelector('[data-act="del-note"]').click();
+    click('[data-act="dismiss-undo"]');
+    ok('tombstone survives dismissing the undo', !!stored().deleted[probe.id]);
+  });
+
   // ---- settings / vault ----
   t('settings receipts card', function () {
     nav('settings');
@@ -866,6 +937,138 @@
     click('[data-act="exit-demo"]');
     ok('back to empty catalog', text().indexOf('Nothing in here but you') >= 0);
     ok('demo banner gone', text().indexOf('Sample catalog') < 0);
+  });
+
+  /* These two run last on purpose: one needs the sync button live (so not in
+     the demo), and the other erases the catalog. Either one earlier would
+     pull the state out from under every test after it. */
+
+  t('sync refuses bad input', function () {
+    nav('settings');
+    ok('button is live outside the demo', q('[data-act="sync-now"]').disabled === false);
+
+    q('#s-passphrase').value = 'short';
+    q('#s-endpoint').value = 'https://example.invalid';
+    click('[data-act="sync-now"]');
+    ok('rejects a short passphrase', q('#toast').textContent.indexOf('longer passphrase') >= 0,
+       q('#toast').textContent);
+
+    q('#s-passphrase').value = 'four words i will remember';
+    q('#s-endpoint').value = 'not-a-url';
+    click('[data-act="sync-now"]');
+    ok('rejects a bad address', q('#toast').textContent.indexOf('start with https') >= 0,
+       q('#toast').textContent);
+  });
+
+  t('erasing everything tombstones the lot', function () {
+    /* Otherwise the next sync sees an empty device and the other one sends
+       the whole catalog straight back. */
+    nav('songs');
+    q('#new-song').value = 'Doomed song';
+    click('[data-act="add-song"]');
+    var ids = stored().songs.map(function (s) { return s.id; });
+    ok('there was something to erase', ids.length > 0, ids.length + ' songs');
+
+    nav('settings');
+    click('[data-act="wipe"]');
+    click('[data-act="confirm-wipe"]');
+
+    var after = stored();
+    ok('catalog cleared', after.songs.length === 0, after.songs.length + ' songs');
+    var tombed = ids.filter(function (i) { return !!after.deleted[i]; }).length;
+    ok('every erased song has a tombstone', tombed === ids.length, tombed + ' of ' + ids.length);
+  });
+
+  /* A full push/pull against a fake store standing in for the Worker. This is
+     the only way to exercise derive -> encrypt -> PUT -> GET -> decrypt ->
+     merge without deploying anything, and it covers the two properties that
+     matter most: the store never sees plaintext, and a delete made here is
+     not undone by the copy still sitting in the store. */
+  await ta('encrypted round trip, and deletes survive it', async function () {
+    var store = {};
+    var realFetch = window.fetch;
+    var puts = 0;
+    window.fetch = function (url, opts) {
+      var m = String(url).match(/\/s\/([a-f0-9]{64})$/);
+      if (!m) return realFetch.apply(window, arguments);
+      var id = m[1];
+      var method = (opts && opts.method) || 'GET';
+      if (method === 'GET') {
+        return Promise.resolve(store[id]
+          ? new Response(store[id], { status: 200 })
+          : new Response('{"error":"empty"}', { status: 404 }));
+      }
+      if (method === 'PUT') {
+        puts++;
+        store[id] = opts.body;
+        return Promise.resolve(new Response('{"ok":true}', { status: 200 }));
+      }
+      return Promise.resolve(new Response('{}', { status: 405 }));
+    };
+
+    try {
+      nav('songs');
+      q('#new-song').value = 'Round Trip Song';
+      click('[data-act="add-song"]');
+      var songId = stored().songs.filter(function (s) { return s.title === 'Round Trip Song'; })[0].id;
+
+      nav('settings');
+      q('#s-passphrase').value = 'correct horse battery staple';
+      q('#s-endpoint').value = 'https://fake.workers.dev';
+      click('[data-act="sync-now"]');
+
+      var pushed = await waitFor(function () { return puts >= 1; }, 240);
+      ok('pushed to the store', pushed, puts + ' puts');
+
+      var keys = Object.keys(store);
+      ok('one bucket, named by a 64-hex id', keys.length === 1 && /^[a-f0-9]{64}$/.test(keys[0]),
+         keys.join(','));
+
+      var body = store[keys[0]];
+      ok('store holds an iv + ciphertext envelope',
+         /"iv":"[a-f0-9]{24}"/.test(body) && /"ct":"[a-f0-9]+"/.test(body));
+      /* The important one: nothing readable left this device. */
+      ok('title is NOT visible in what was sent', body.indexOf('Round Trip Song') < 0);
+      ok('artist name is NOT visible either', body.indexOf('Nell Varga') < 0);
+
+      ok('config remembered after a good sync', !!syncCfg().at, JSON.stringify(syncCfg()));
+
+      /* Now erase locally. The store still has the song. A naive merge would
+         hand it straight back. */
+      nav('settings');
+      click('[data-act="wipe"]');
+      click('[data-act="confirm-wipe"]');
+      ok('erased locally', stored().songs.length === 0);
+
+      nav('settings');
+      q('#s-passphrase').value = 'correct horse battery staple';
+      q('#s-endpoint').value = 'https://fake.workers.dev';
+      var before = puts;
+      click('[data-act="sync-now"]');
+      await waitFor(function () { return puts > before; }, 240);
+
+      var back = stored();
+      ok('the deleted song did NOT come back',
+         back.songs.filter(function (s) { return s.id === songId; }).length === 0,
+         back.songs.length + ' songs after re-sync');
+
+      /* A typo'd passphrase derives a different id, so it finds an empty
+         bucket rather than failing to decrypt. Worth pinning down, because it
+         is why the first-sync wording has to warn about it. */
+      nav('settings');
+      q('#s-passphrase').value = 'correct horse battery stapler';
+      q('#s-endpoint').value = 'https://fake.workers.dev';
+      var before2 = puts;
+      click('[data-act="sync-now"]');
+      await waitFor(function () { return puts > before2; }, 240);
+      ok('a wrong passphrase opens a separate bucket', Object.keys(store).length === 2,
+         Object.keys(store).length + ' buckets');
+      ok('and the app says so rather than claiming success',
+         q('#toast').textContent.indexOf('does not match') >= 0,
+         q('#toast').textContent);
+    } finally {
+      window.fetch = realFetch;
+    }
   });
 
   ok('no uncaught errors', window.__errs.length === 0, window.__errs.join(' | '));
